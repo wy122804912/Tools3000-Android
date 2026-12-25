@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.BuildConfig
 import com.tools3000.android.data.HashUtils
+import com.tools3000.android.data.StorageSummary
 import com.tools3000.android.data.db.PairedDeviceEntity
 import com.tools3000.android.data.prefs.UserSettings
 import com.tools3000.android.feature.update.AppUpdater
@@ -91,6 +93,7 @@ fun SettingsScreen(
     connectionState: ConnectionState,
     updateState: UpdateUiState,
     outboxCount: Int,
+    storageSummary: StorageSummary,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetMaterial: (SurfaceMaterial) -> Unit,
     onSetAccent: (AccentPreset) -> Unit,
@@ -101,6 +104,9 @@ fun SettingsScreen(
     onUpdateDeviceEndpoints: (deviceId: String, lanHost: String, vpnHost: String, port: Int) -> Unit,
     onRemoveDevice: (String) -> Unit,
     onClearOutbox: () -> Unit,
+    onRefreshStorage: () -> Unit,
+    onClearAppCaches: () -> Unit,
+    onClearReceivedFiles: (olderThanDays: Int?) -> Unit,
     onOpenQrScan: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (GithubReleaseInfo) -> Unit,
@@ -112,6 +118,11 @@ fun SettingsScreen(
     val colors = ToolsTheme.colors
     var showAddDevice by remember { mutableStateOf(false) }
     var editingDevice by remember { mutableStateOf<PairedDeviceEntity?>(null) }
+    var pendingClearReceivedDays by remember { mutableStateOf<Int?>(null) }
+    var showClearReceivedConfirm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        onRefreshStorage()
+    }
     val powerManager = remember(context) {
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     }
@@ -331,6 +342,80 @@ fun SettingsScreen(
                         ToolsPill(label = "清空队列", accentColor = colors.danger, onClick = onClearOutbox)
                     }
                 }
+            }
+        }
+
+        item {
+            SectionHeader(title = "存储空间与清理")
+            Spacer(modifier = Modifier.height(6.dp))
+            ToolsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("本地总占用", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        CodeBadge(
+                            text = HashUtils.formatBytes(storageSummary.totalBytes),
+                            color = if (storageSummary.totalBytes > 0L) colors.accent else colors.textMuted,
+                        )
+                    }
+                    ToolsPill(label = "刷新", onClick = onRefreshStorage)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "已接收图片：${storageSummary.receivedImageCount} 张 · ${HashUtils.formatBytes(storageSummary.receivedImageBytes)}",
+                        color = colors.textSecondary,
+                        style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    )
+                    Text(
+                        text = "已接收文件：${storageSummary.receivedFileCount} 个 · ${HashUtils.formatBytes(storageSummary.receivedFileBytes)}",
+                        color = colors.textSecondary,
+                        style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    )
+                    Text(
+                        text = "安装包与临时缓存：${HashUtils.formatBytes(storageSummary.cacheTotalBytes)}",
+                        color = colors.textSecondary,
+                        style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                ) {
+                    ToolsPill(
+                        label = "清理缓存",
+                        selected = storageSummary.cacheTotalBytes > 0L,
+                        onClick = onClearAppCaches,
+                    )
+                    ToolsPill(
+                        label = "清理 7 天前文件",
+                        onClick = {
+                            pendingClearReceivedDays = 7
+                            showClearReceivedConfirm = true
+                        },
+                    )
+                    ToolsPill(
+                        label = "清空已接收文件",
+                        accentColor = colors.danger,
+                        onClick = {
+                            pendingClearReceivedDays = null
+                            showClearReceivedConfirm = true
+                        },
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "仅清理 Tools3000 接收目录（Pictures/Tools3000、Download/Tools3000）与应用缓存，绝不删除手机原有文件。",
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
 
@@ -688,6 +773,46 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editingDevice = null }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showClearReceivedConfirm) {
+        val days = pendingClearReceivedDays
+        AlertDialog(
+            onDismissRequest = { showClearReceivedConfirm = false },
+            containerColor = colors.cardBg,
+            title = {
+                Text(
+                    text = if (days != null) "清理 $days 天前的接收文件" else "清空全部已接收文件",
+                    color = colors.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = if (days != null) {
+                        "将删除 Tools3000 接收目录中修改时间超过 $days 天的图片/文件及对应接收记录，不影响手机原有文件。"
+                    } else {
+                        "将删除 Tools3000 接收目录（Pictures/Tools3000、Download/Tools3000）中的全部图片/文件及对应接收记录，操作不可恢复。"
+                    },
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearReceivedConfirm = false
+                        onClearReceivedFiles(days)
+                    },
+                ) {
+                    Text("确认清理", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearReceivedConfirm = false }) {
                     Text("取消", color = colors.textSecondary)
                 }
             },

@@ -73,6 +73,12 @@ interface TransferDao {
     @Query("DELETE FROM transfers WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM transfers WHERE direction = 'receive' AND createdAtMs <= :cutoffMs")
+    suspend fun deleteReceivedBefore(cutoffMs: Long)
+
+    @Query("DELETE FROM transfers WHERE direction = 'receive'")
+    suspend fun deleteAllReceived()
+
     @Query("DELETE FROM transfers")
     suspend fun clearAll()
 }

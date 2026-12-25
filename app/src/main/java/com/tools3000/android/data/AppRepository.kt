@@ -214,6 +214,31 @@ class AppRepository(
         db.transferDao().deleteById(id)
     }
 
+    suspend fun deleteTransfer(item: TransferEntity, deleteLocalFile: Boolean): Boolean {
+        val deletedFile = if (deleteLocalFile && StorageCleanupPolicy.canDeleteLocalFileForTransfer(item.direction, item.localUri)) {
+            StorageManager.deleteSingleLocalUri(context, item.localUri)
+        } else {
+            false
+        }
+        db.transferDao().deleteById(item.id)
+        return deletedFile
+    }
+
+    suspend fun scanStorage(): StorageSummary = StorageManager.scan(context)
+
+    suspend fun clearReceivedFiles(olderThanDays: Int? = null): CleanupResult {
+        val result = StorageManager.clearReceivedFiles(context, olderThanDays)
+        if (olderThanDays == null) {
+            db.transferDao().deleteAllReceived()
+        } else {
+            val cutoffMs = System.currentTimeMillis() - olderThanDays.toLong() * 86_400_000L
+            db.transferDao().deleteReceivedBefore(cutoffMs)
+        }
+        return result
+    }
+
+    suspend fun clearAppCaches(): CleanupResult = StorageManager.clearAppCaches(context)
+
     suspend fun clearTransfers() {
         db.transferDao().clearAll()
     }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.tools3000.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.1.0-m3.2"
+        versionCode = 7
+        versionName = "0.1.0-m3.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

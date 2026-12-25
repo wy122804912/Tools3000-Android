@@ -45,6 +45,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.data.AndroidClipboardHelper
 import com.tools3000.android.data.AppRepository
+import com.tools3000.android.data.HashUtils
+import com.tools3000.android.data.StorageSummary
 import com.tools3000.android.feature.qr.ParsedQrPayload
 import com.tools3000.android.feature.update.AppUpdater
 import com.tools3000.android.feature.update.InstallLaunchResult
@@ -104,6 +106,19 @@ fun ToolsAppShell(
     var activeTool by remember { mutableStateOf<ToolRoute?>(null) }
     var toolSeedText by remember { mutableStateOf("") }
     var pendingOcrUri by remember { mutableStateOf<Uri?>(null) }
+    var storageSummary by remember { mutableStateOf(StorageSummary()) }
+
+    fun refreshStorage() {
+        scope.launch {
+            storageSummary = repository.scanStorage()
+        }
+    }
+
+    LaunchedEffect(currentTab, transfers.size) {
+        if (currentTab == MainTab.TRANSFER || currentTab == MainTab.SETTINGS) {
+            storageSummary = repository.scanStorage()
+        }
+    }
 
     BackHandler(enabled = activeTool != null) {
         activeTool = null
@@ -355,6 +370,7 @@ fun ToolsAppShell(
                     MainTab.TRANSFER -> TransferScreen(
                         transfers = transfers,
                         progressMap = transferProgress,
+                        storageSummary = storageSummary,
                         onQueueUris = { uris ->
                             scope.launch {
                                 uris.forEach { repository.queueOutgoingUri(it) }
@@ -365,11 +381,27 @@ fun ToolsAppShell(
                         onRetryUpload = { item ->
                             syncEngine.retryUpload(item)
                         },
-                        onDeleteTransfer = { id ->
-                            scope.launch { repository.deleteTransfer(id) }
+                        onDeleteTransfer = { item, deleteLocalFile ->
+                            scope.launch {
+                                val deletedFile = repository.deleteTransfer(item, deleteLocalFile)
+                                storageSummary = repository.scanStorage()
+                                if (deleteLocalFile) {
+                                    Toast.makeText(
+                                        context,
+                                        if (deletedFile) "已删除记录与本地文件" else "已删除记录（本地文件可能已被移除）",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
                         },
                         onClearAll = {
-                            scope.launch { repository.clearTransfers() }
+                            scope.launch {
+                                repository.clearTransfers()
+                                Toast.makeText(context, "已清空列表记录（本地文件已保留）", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenStorageCleanup = {
+                            currentTab = MainTab.SETTINGS
                         },
                         onSendImageToOcr = { uri ->
                             pendingOcrUri = uri
@@ -388,6 +420,7 @@ fun ToolsAppShell(
                         connectionState = connectionState,
                         updateState = updateState,
                         outboxCount = outboxCount,
+                        storageSummary = storageSummary,
                         onSetThemeMode = { mode -> scope.launch { repository.settingsStore.setThemeMode(mode) } },
                         onSetMaterial = { mat -> scope.launch { repository.settingsStore.setMaterial(mat) } },
                         onSetAccent = { accent -> scope.launch { repository.settingsStore.setAccent(accent) } },
@@ -413,6 +446,31 @@ fun ToolsAppShell(
                         },
                         onRemoveDevice = { id -> scope.launch { repository.removeDevice(id); syncEngine.triggerReconnect() } },
                         onClearOutbox = { scope.launch { repository.clearOutbox() } },
+                        onRefreshStorage = { refreshStorage() },
+                        onClearAppCaches = {
+                            scope.launch {
+                                val res = repository.clearAppCaches()
+                                storageSummary = repository.scanStorage()
+                                val msg = if (res.deletedCount > 0) {
+                                    "已清理 ${res.deletedCount} 个缓存文件，释放 ${HashUtils.formatBytes(res.freedBytes)}"
+                                } else {
+                                    "暂无可清理缓存"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onClearReceivedFiles = { olderThanDays ->
+                            scope.launch {
+                                val res = repository.clearReceivedFiles(olderThanDays)
+                                storageSummary = repository.scanStorage()
+                                val msg = if (res.deletedCount > 0) {
+                                    "已清理 ${res.deletedCount} 个接收文件，释放 ${HashUtils.formatBytes(res.freedBytes)}"
+                                } else {
+                                    "没有符合条件的接收文件"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onOpenQrScan = { activeTool = ToolRoute.QR_SCAN },
                         onCheckUpdate = { appUpdater.checkForUpdate(BuildConfig.VERSION_NAME) },
                         onDownloadUpdate = { info ->

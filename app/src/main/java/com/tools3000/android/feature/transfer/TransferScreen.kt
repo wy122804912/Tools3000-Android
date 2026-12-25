@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -38,14 +39,21 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.data.HashUtils
+import com.tools3000.android.data.StorageCleanupPolicy
+import com.tools3000.android.data.StorageSummary
 import com.tools3000.android.data.db.TransferEntity
 import com.tools3000.android.theme.CodeBadge
 import com.tools3000.android.theme.EmptyStateCard
@@ -65,14 +73,17 @@ private val transferTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MM
 fun TransferScreen(
     transfers: List<TransferEntity>,
     progressMap: Map<Long, Float>,
+    storageSummary: StorageSummary,
     onQueueUris: (List<Uri>) -> Unit,
     onRetryUpload: (TransferEntity) -> Unit,
-    onDeleteTransfer: (Long) -> Unit,
+    onDeleteTransfer: (TransferEntity, Boolean) -> Unit,
     onClearAll: () -> Unit,
+    onOpenStorageCleanup: () -> Unit,
     onSendImageToOcr: (Uri) -> Unit,
 ) {
     val context = LocalContext.current
     val colors = ToolsTheme.colors
+    var pendingDeleteItem by remember { mutableStateOf<TransferEntity?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
@@ -122,13 +133,39 @@ fun TransferScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ToolsCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "本地已接收：${storageSummary.receivedTotalCount} 项 · ${HashUtils.formatBytes(storageSummary.receivedTotalBytes)}",
+                        color = colors.textPrimary,
+                        style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    )
+                    if (storageSummary.cacheTotalBytes > 0L) {
+                        Text(
+                            text = "更新包与临时缓存：${HashUtils.formatBytes(storageSummary.cacheTotalBytes)}",
+                            color = colors.textMuted,
+                            style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                        )
+                    }
+                }
+                ToolsPill(label = "管理清理", onClick = onOpenStorageCleanup)
+            }
+        }
+
         Spacer(modifier = Modifier.height(14.dp))
 
         SectionHeader(
             title = "传输记录（${transfers.size}）",
             trailing = {
                 if (transfers.isNotEmpty()) {
-                    ToolsPill(label = "清空", accentColor = colors.danger, onClick = onClearAll)
+                    ToolsPill(label = "清空记录", accentColor = colors.danger, onClick = onClearAll)
                 }
             },
         )
@@ -289,12 +326,58 @@ fun TransferScreen(
                                 icon = Icons.Outlined.DeleteOutline,
                                 label = "移除",
                                 tint = colors.danger,
-                                onClick = { onDeleteTransfer(item.id) },
+                                onClick = {
+                                    if (StorageCleanupPolicy.canDeleteLocalFileForTransfer(item.direction, item.localUri)) {
+                                        pendingDeleteItem = item
+                                    } else {
+                                        onDeleteTransfer(item, false)
+                                    }
+                                },
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingDeleteItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            containerColor = colors.cardBg,
+            title = { Text("移除接收记录", color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = "「${item.fileName}」已保存到手机本地（${HashUtils.formatBytes(item.sizeBytes)}）。是否同时删除本地文件以释放空间？",
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            pendingDeleteItem = null
+                            onDeleteTransfer(item, false)
+                        },
+                    ) {
+                        Text("仅删记录", color = colors.textPrimary)
+                    }
+                    TextButton(
+                        onClick = {
+                            pendingDeleteItem = null
+                            onDeleteTransfer(item, true)
+                        },
+                    ) {
+                        Text("删除记录和文件", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteItem = null }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
     }
 }
