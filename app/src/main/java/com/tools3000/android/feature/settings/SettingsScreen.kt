@@ -1,6 +1,8 @@
 package com.tools3000.android.feature.settings
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,13 +51,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.BuildConfig
+import com.tools3000.android.data.HashUtils
 import com.tools3000.android.data.db.PairedDeviceEntity
 import com.tools3000.android.data.prefs.UserSettings
+import com.tools3000.android.feature.update.AppUpdater
+import com.tools3000.android.feature.update.GithubReleaseInfo
+import com.tools3000.android.feature.update.UpdateUiState
 import com.tools3000.android.sync.ChannelKind
 import com.tools3000.android.sync.ConnectionState
+import java.io.File
 import com.tools3000.android.theme.AccentPreset
 import com.tools3000.android.theme.CodeBadge
 import com.tools3000.android.theme.SectionHeader
@@ -72,6 +81,7 @@ fun SettingsScreen(
     settings: UserSettings,
     devices: List<PairedDeviceEntity>,
     connectionState: ConnectionState,
+    updateState: UpdateUiState,
     outboxCount: Int,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetMaterial: (SurfaceMaterial) -> Unit,
@@ -83,7 +93,12 @@ fun SettingsScreen(
     onRemoveDevice: (String) -> Unit,
     onClearOutbox: () -> Unit,
     onOpenQrScan: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: (GithubReleaseInfo) -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onInstallUpdate: (File) -> Unit,
 ) {
+    val context = LocalContext.current
     val colors = ToolsTheme.colors
     var showAddDevice by remember { mutableStateOf(false) }
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -343,9 +358,161 @@ fun SettingsScreen(
         }
 
         item {
-            SectionHeader(title = "隐私边界与版本")
+            SectionHeader(title = "应用更新与隐私")
             Spacer(modifier = Modifier.height(6.dp))
             ToolsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Tools3000-Android", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(AppUpdater.REPO_FULL_NAME, color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
+                    }
+                    CodeBadge(text = "v${BuildConfig.VERSION_NAME}")
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                when (updateState) {
+                    UpdateUiState.Idle -> Unit
+                    UpdateUiState.Checking -> {
+                        Text("正在从 GitHub Releases 检查更新...", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    UpdateUiState.UpToDate -> {
+                        CodeBadge(text = "已是最新版本", color = colors.success)
+                    }
+                    UpdateUiState.NoRelease -> {
+                        Text(
+                            text = "GitHub 仓库暂未发布 Release，发版后可在此直接拉取 APK 更新。",
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    is UpdateUiState.Available -> {
+                        val info = updateState.info
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.secondaryBg, RoundedCornerShape(10.dp))
+                                .border(1.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("发现新版本 ${info.tagName}", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                                if (info.apkSizeBytes > 0) {
+                                    CodeBadge(text = HashUtils.formatBytes(info.apkSizeBytes), color = colors.accent)
+                                }
+                            }
+                            if (info.body.isNotBlank()) {
+                                Text(info.body.take(240), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onDownloadUpdate(info) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                ) {
+                                    Text("下载并安装", color = colors.onAccent)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val url = info.htmlUrl.ifBlank { AppUpdater.RELEASES_PAGE_URL }
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text("浏览器查看", color = colors.textPrimary)
+                                }
+                            }
+                        }
+                    }
+                    is UpdateUiState.Downloading -> {
+                        val total = updateState.totalBytes
+                        val read = updateState.bytesRead
+                        val progress = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "正在下载 ${updateState.info.tagName}（${HashUtils.formatBytes(read)}${if (total > 0L) " / ${HashUtils.formatBytes(total)}" else ""}）",
+                                color = colors.textSecondary,
+                                style = TabularNumberStyle,
+                            )
+                            if (total > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = colors.accent,
+                                    trackColor = colors.borderHairline,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = colors.accent,
+                                    trackColor = colors.borderHairline,
+                                )
+                            }
+                            ToolsPill(label = "取消下载", accentColor = colors.danger, onClick = onCancelUpdateDownload)
+                        }
+                    }
+                    is UpdateUiState.ReadyToInstall -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = if (updateState.needsInstallPermission) {
+                                    "${updateState.info.tagName} 已下载完成，请先允许「安装未知应用」后点击安装。"
+                                } else {
+                                    "${updateState.info.tagName} 已下载完成并通过校验，可以安装。"
+                                },
+                                color = colors.success,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(
+                                onClick = { onInstallUpdate(updateState.apkFile) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                            ) {
+                                Text(if (updateState.needsInstallPermission) "授权并安装" else "立即安装", color = colors.onAccent)
+                            }
+                        }
+                    }
+                    is UpdateUiState.Error -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(updateState.message, color = colors.danger, style = MaterialTheme.typography.bodySmall)
+                            updateState.fallbackUrl?.let { url ->
+                                ToolsPill(
+                                    label = "打开 GitHub Releases",
+                                    onClick = {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolsPill(
+                        label = if (updateState is UpdateUiState.Checking) "检查中..." else "检查更新",
+                        selected = true,
+                        onClick = onCheckUpdate,
+                    )
+                    ToolsPill(
+                        label = "Releases 页面",
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.RELEASES_PAGE_URL)))
+                            }
+                        },
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.success, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
@@ -354,15 +521,6 @@ fun SettingsScreen(
                         color = colors.textSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Tools3000-Android", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    CodeBadge(text = "v${BuildConfig.VERSION_NAME}")
                 }
             }
         }

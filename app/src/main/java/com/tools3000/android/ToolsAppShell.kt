@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.tools3000.android.data.AndroidClipboardHelper
 import com.tools3000.android.data.AppRepository
 import com.tools3000.android.feature.qr.ParsedQrPayload
+import com.tools3000.android.feature.update.AppUpdater
+import com.tools3000.android.feature.update.InstallLaunchResult
 import com.tools3000.android.service.SyncForegroundService
 import com.tools3000.android.sync.ChannelKind
 import com.tools3000.android.sync.ConnectionState
@@ -80,6 +82,7 @@ data class SharedIncoming(
 fun ToolsAppShell(
     repository: AppRepository,
     syncEngine: SyncEngine,
+    appUpdater: AppUpdater,
     sharedIncoming: SharedIncoming?,
     onConsumeShared: () -> Unit,
 ) {
@@ -93,6 +96,7 @@ fun ToolsAppShell(
     val devices by repository.pairedDevices.collectAsState(initial = emptyList())
     val outboxCount by repository.outboxCount.collectAsState(initial = 0)
     val connectionState by syncEngine.connectionState.collectAsState()
+    val updateState by appUpdater.state.collectAsState()
 
     var currentTab by remember { mutableStateOf(MainTab.CLIPBOARD) }
     var activeTool by remember { mutableStateOf<ToolRoute?>(null) }
@@ -369,6 +373,7 @@ fun ToolsAppShell(
                         settings = settings,
                         devices = devices,
                         connectionState = connectionState,
+                        updateState = updateState,
                         outboxCount = outboxCount,
                         onSetThemeMode = { mode -> scope.launch { repository.settingsStore.setThemeMode(mode) } },
                         onSetMaterial = { mat -> scope.launch { repository.settingsStore.setMaterial(mat) } },
@@ -390,6 +395,34 @@ fun ToolsAppShell(
                         onRemoveDevice = { id -> scope.launch { repository.removeDevice(id); syncEngine.triggerReconnect() } },
                         onClearOutbox = { scope.launch { repository.clearOutbox() } },
                         onOpenQrScan = { activeTool = ToolRoute.QR_SCAN },
+                        onCheckUpdate = { appUpdater.checkForUpdate(BuildConfig.VERSION_NAME) },
+                        onDownloadUpdate = { info ->
+                            appUpdater.startDownload(info) { file ->
+                                when (val res = appUpdater.installApk(context, file)) {
+                                    InstallLaunchResult.Launched -> Unit
+                                    is InstallLaunchResult.NeedPermission -> {
+                                        Toast.makeText(context, "请先允许安装未知应用，返回后点击「立即安装」", Toast.LENGTH_LONG).show()
+                                        runCatching { context.startActivity(res.settingsIntent) }
+                                    }
+                                    is InstallLaunchResult.Failed -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        },
+                        onCancelUpdateDownload = { appUpdater.cancelDownload() },
+                        onInstallUpdate = { file ->
+                            when (val res = appUpdater.installApk(context, file)) {
+                                InstallLaunchResult.Launched -> Unit
+                                is InstallLaunchResult.NeedPermission -> {
+                                    Toast.makeText(context, "请先允许安装未知应用权限", Toast.LENGTH_LONG).show()
+                                    runCatching { context.startActivity(res.settingsIntent) }
+                                }
+                                is InstallLaunchResult.Failed -> {
+                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
                     )
                 }
             }

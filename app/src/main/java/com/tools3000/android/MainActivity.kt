@@ -32,11 +32,17 @@ class MainActivity : ComponentActivity() {
                 ToolsAppShell(
                     repository = app.repository,
                     syncEngine = app.syncEngine,
+                    appUpdater = app.appUpdater,
                     sharedIncoming = sharedIncoming.value,
                     onConsumeShared = { sharedIncoming.value = null },
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as Tools3000App).appUpdater.refreshInstallPermissionFlag()
     }
 
     override fun onNewIntent(intent: Intent) {
