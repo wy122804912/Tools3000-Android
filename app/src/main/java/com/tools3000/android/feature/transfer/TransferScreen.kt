@@ -1,9 +1,12 @@
 package com.tools3000.android.feature.transfer
 
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,16 +20,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -34,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.data.HashUtils
@@ -55,11 +64,14 @@ private val transferTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MM
 @Composable
 fun TransferScreen(
     transfers: List<TransferEntity>,
+    progressMap: Map<Long, Float>,
     onQueueUris: (List<Uri>) -> Unit,
+    onRetryUpload: (TransferEntity) -> Unit,
     onDeleteTransfer: (Long) -> Unit,
     onClearAll: () -> Unit,
     onSendImageToOcr: (Uri) -> Unit,
 ) {
+    val context = LocalContext.current
     val colors = ToolsTheme.colors
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -127,7 +139,7 @@ fun TransferScreen(
             EmptyStateCard(
                 icon = Icons.Outlined.SwapHoriz,
                 title = "暂无互传任务",
-                subtitle = "支持从此处多选或直接从相册/微信系统分享菜单发送图片与文件。连接桌面端后将通过局域网 HTTP 流式直传。",
+                subtitle = "支持多选或从相册/微信系统分享菜单直发，连接桌面端后自动通过局域网 HTTP 流式互传。",
             )
         } else {
             LazyColumn(
@@ -137,6 +149,8 @@ fun TransferScreen(
             ) {
                 items(transfers, key = { it.id }) { item ->
                     val isImage = item.mimeType.startsWith("image/")
+                    val isReceive = item.direction == "receive"
+                    val progress = progressMap[item.id]
                     val timeText = remember(item.createdAtMs) {
                         Instant.ofEpochMilli(item.createdAtMs).atZone(ZoneId.systemDefault()).format(transferTimeFmt)
                     }
@@ -168,15 +182,36 @@ fun TransferScreen(
                             CodeBadge(
                                 text = when (item.status) {
                                     "done" -> "已完成"
+                                    "uploading" -> "上传中"
+                                    "downloading" -> "下载中"
                                     "failed" -> "失败"
                                     else -> "待同步"
                                 },
                                 color = when (item.status) {
                                     "done" -> colors.success
+                                    "uploading", "downloading" -> colors.accent
                                     "failed" -> colors.danger
                                     else -> colors.warning
                                 },
                             )
+                        }
+
+                        if (progress != null || item.status == "uploading" || item.status == "downloading") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (progress != null && progress > 0f) {
+                                LinearProgressIndicator(
+                                    progress = { progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = colors.accent,
+                                    trackColor = colors.borderHairline,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = colors.accent,
+                                    trackColor = colors.borderHairline,
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -187,19 +222,62 @@ fun TransferScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${HashUtils.formatBytes(item.sizeBytes)} · $timeText",
+                                text = "${if (isReceive) "来自电脑" else "发往电脑"} · ${HashUtils.formatBytes(item.sizeBytes)} · $timeText",
                                 color = colors.textMuted,
                                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                             )
                             if (item.sha256.isNotBlank()) {
-                                CodeBadge(text = "SHA256 ${item.sha256.take(8)}")
+                                CodeBadge(text = "SHA ${item.sha256.take(6)}")
                             }
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (isImage) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!isReceive && (item.status == "queued" || item.status == "failed")) {
+                                ToolsActionChip(
+                                    icon = Icons.Outlined.Refresh,
+                                    label = if (item.status == "failed") "重试" else "立即发送",
+                                    tint = colors.accent,
+                                    onClick = { onRetryUpload(item) },
+                                )
+                            }
+                            if (item.localUri.isNotBlank() && item.status == "done") {
+                                ToolsActionChip(
+                                    icon = Icons.Outlined.OpenInNew,
+                                    label = "打开",
+                                    tint = colors.accent,
+                                    onClick = {
+                                        runCatching {
+                                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(Uri.parse(item.localUri), item.mimeType)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(viewIntent)
+                                        }.onFailure {
+                                            Toast.makeText(context, "未找到可打开此文件的应用", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                                ToolsActionChip(
+                                    icon = Icons.Outlined.Share,
+                                    label = "分享",
+                                    onClick = {
+                                        runCatching {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = item.mimeType
+                                                putExtra(Intent.EXTRA_STREAM, Uri.parse(item.localUri))
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "分享文件"))
+                                        }
+                                    },
+                                )
+                            }
+                            if (isImage && item.localUri.isNotBlank()) {
                                 ToolsActionChip(
                                     icon = Icons.Outlined.DocumentScanner,
                                     label = "送去 OCR",

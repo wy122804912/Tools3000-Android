@@ -58,6 +58,15 @@ interface TransferDao {
     @Query("SELECT * FROM transfers ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<TransferEntity>>
 
+    @Query("SELECT * FROM transfers WHERE direction = 'send' AND status IN ('queued', 'failed') ORDER BY createdAtMs ASC")
+    suspend fun getPendingUploads(): List<TransferEntity>
+
+    @Query("UPDATE transfers SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String)
+
+    @Query("UPDATE transfers SET localUri = :localUri, sha256 = :sha256, status = :status WHERE id = :id")
+    suspend fun updateDownloaded(id: Long, localUri: String, sha256: String, status: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: TransferEntity): Long
 

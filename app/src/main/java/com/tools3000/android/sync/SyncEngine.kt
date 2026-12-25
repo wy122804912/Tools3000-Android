@@ -1,15 +1,20 @@
 package com.tools3000.android.sync
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.tools3000.android.data.AppRepository
 import com.tools3000.android.data.HashUtils
 import com.tools3000.android.data.crypto.KeystoreCipher
 import com.tools3000.android.data.db.PairedDeviceEntity
+import com.tools3000.android.data.db.TransferEntity
 import com.tools3000.android.feature.qr.ParsedQrPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,15 +35,24 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -47,6 +61,12 @@ data class IncomingClipEvent(
     val text: String,
     val originName: String,
     val contentHash: String,
+)
+
+data class IncomingFileEvent(
+    val fileName: String,
+    val originName: String,
+    val localUri: String,
 )
 
 class SyncEngine(
@@ -67,6 +87,13 @@ class SyncEngine(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
+    // 流式文件传输客户端：禁用写入超时，支持大文件 64KB 分块传输
+    private val fileClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
     val echoGuard = EchoGuard(3000L)
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Unpaired)
@@ -74,6 +101,12 @@ class SyncEngine(
 
     private val _incomingEvents = MutableSharedFlow<IncomingClipEvent>(extraBufferCapacity = 32)
     val incomingEvents: SharedFlow<IncomingClipEvent> = _incomingEvents.asSharedFlow()
+
+    private val _incomingFileEvents = MutableSharedFlow<IncomingFileEvent>(extraBufferCapacity = 16)
+    val incomingFileEvents: SharedFlow<IncomingFileEvent> = _incomingFileEvents.asSharedFlow()
+
+    private val _transferProgress = MutableStateFlow<Map<Long, Float>>(emptyMap())
+    val transferProgress: StateFlow<Map<Long, Float>> = _transferProgress.asStateFlow()
 
     @Volatile
     private var activeWs: WebSocket? = null
@@ -300,6 +333,7 @@ class SyncEngine(
                     scope.launch {
                         pullDelta(endpoint, sessionKey, mobileId, device.name)
                         flushOutbox(webSocket, sessionKey, mobileId)
+                        uploadPendingTransfers()
                     }
                 }
 
@@ -323,6 +357,30 @@ class SyncEngine(
                             scope.launch {
                                 repository.saveClipboardText(clipText, sourceDevice = originName, enqueueSend = false)
                                 _incomingEvents.tryEmit(IncomingClipEvent(clipText, originName, hash))
+                            }
+                        }
+                        "file.offer" -> {
+                            val originName = obj["originName"]?.jsonPrimitive?.content ?: device.name
+                            val payload = obj["payload"] as? JsonObject ?: return
+                            val fileId = payload["fileId"]?.jsonPrimitive?.content.orEmpty()
+                            val fileName = payload["fileName"]?.jsonPrimitive?.content.orEmpty()
+                            val mimeType = payload["mimeType"]?.jsonPrimitive?.content ?: "application/octet-stream"
+                            val sizeBytes = payload["sizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L
+                            val sha256 = payload["sha256"]?.jsonPrimitive?.content.orEmpty()
+                            if (fileId.isNotBlank() && fileName.isNotBlank() && sizeBytes > 0L) {
+                                scope.launch {
+                                    downloadOfferedFile(
+                                        endpoint = endpoint,
+                                        sessionKey = sessionKey,
+                                        mobileId = mobileId,
+                                        originName = originName,
+                                        fileId = fileId,
+                                        fileName = fileName,
+                                        mimeType = mimeType,
+                                        sizeBytes = sizeBytes,
+                                        expectedSha256 = sha256,
+                                    )
+                                }
                             }
                         }
                     }
@@ -405,6 +463,205 @@ class SyncEngine(
                 break
             }
         }
+    }
+
+    fun triggerUploadPending() {
+        scope.launch { uploadPendingTransfers() }
+    }
+
+    fun retryUpload(item: TransferEntity) {
+        scope.launch { uploadTransfer(item) }
+    }
+
+    private val activeUploadIds = ConcurrentHashMap.newKeySet<Long>()
+
+    private suspend fun uploadPendingTransfers() {
+        val pending = repository.getPendingUploads()
+        for (item in pending) {
+            uploadTransfer(item)
+        }
+    }
+
+    private suspend fun uploadTransfer(item: TransferEntity) = withContext(Dispatchers.IO) {
+        val ep = activeEndpoint ?: return@withContext
+        val key = activeSessionKey ?: return@withContext
+        if (_connectionState.value !is ConnectionState.Connected) return@withContext
+        if (!activeUploadIds.add(item.id)) return@withContext
+
+        try {
+            repository.updateTransferStatus(item.id, "uploading")
+            setProgress(item.id, 0f)
+
+            val uri = Uri.parse(item.localUri)
+            val total = item.sizeBytes
+            val mediaType = item.mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+            val body = object : RequestBody() {
+                override fun contentType(): MediaType = mediaType
+                override fun contentLength(): Long = if (total > 0L) total else -1L
+                override fun writeTo(sink: BufferedSink) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("无法读取源文件")
+                    stream.use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        var sent = 0L
+                        var lastReport = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            sink.write(buf, 0, n)
+                            sent += n
+                            val now = System.currentTimeMillis()
+                            if (total > 0L && (now - lastReport >= 120L || sent == total)) {
+                                lastReport = now
+                                setProgress(item.id, (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            val mobileId = repository.settingsStore.getOrCreateMobileDeviceId()
+            val path = "/api/v1/files"
+            val ts = System.currentTimeMillis().toString()
+            val sig = LanCrypto.signRequest(key, "POST", path, ts)
+            val nameB64 = Base64.getEncoder().encodeToString(item.fileName.toByteArray(Charsets.UTF_8))
+
+            val req = Request.Builder()
+                .url("http://${ep.host}:${ep.port}$path")
+                .addHeader("X-T3K-Device", mobileId)
+                .addHeader("X-T3K-Ts", ts)
+                .addHeader("X-T3K-Sig", sig)
+                .addHeader("X-T3K-Filename-B64", nameB64)
+                .addHeader("X-T3K-Mime", item.mimeType)
+                .apply {
+                    if (item.sha256.isNotBlank()) addHeader("X-T3K-Sha256", item.sha256)
+                }
+                .post(body)
+                .build()
+
+            val ok = runCatching {
+                fileClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+            }.getOrDefault(false)
+
+            repository.updateTransferStatus(item.id, if (ok) "done" else "failed")
+        } catch (_: Exception) {
+            repository.updateTransferStatus(item.id, "failed")
+        } finally {
+            clearProgress(item.id)
+            activeUploadIds.remove(item.id)
+        }
+    }
+
+    private suspend fun downloadOfferedFile(
+        endpoint: ResolvedEndpoint,
+        sessionKey: ByteArray,
+        mobileId: String,
+        originName: String,
+        fileId: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        expectedSha256: String,
+    ) = withContext(Dispatchers.IO) {
+        val rowId = repository.insertIncomingTransfer(
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            sha256 = expectedSha256,
+            status = "downloading",
+        )
+        setProgress(rowId, 0f)
+        val tmpFile = File(context.cacheDir, "dl_${rowId}_${System.currentTimeMillis()}.tmp")
+        try {
+            val path = "/api/v1/files/$fileId"
+            val ts = System.currentTimeMillis().toString()
+            val sig = LanCrypto.signRequest(sessionKey, "GET", path, ts)
+            val req = Request.Builder()
+                .url("http://${endpoint.host}:${endpoint.port}$path")
+                .addHeader("X-T3K-Device", mobileId)
+                .addHeader("X-T3K-Ts", ts)
+                .addHeader("X-T3K-Sig", sig)
+                .get()
+                .build()
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var downloaded = 0L
+            var lastReport = 0L
+            fileClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                val body = resp.body ?: throw IllegalStateException("empty")
+                val total = if (body.contentLength() > 0) body.contentLength() else sizeBytes
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (total > 0L && (now - lastReport >= 120L || downloaded == total)) {
+                                lastReport = now
+                                setProgress(rowId, (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                }
+            }
+            val actualSha = digest.digest().joinToString("") { String.format(Locale.US, "%02x", it) }
+            if (expectedSha256.isNotBlank() && !actualSha.equals(expectedSha256, ignoreCase = true)) {
+                throw IllegalStateException("sha256_mismatch")
+            }
+            val savedUri = saveDownloadedFile(tmpFile, fileName, mimeType)
+            repository.updateTransferDownloaded(rowId, savedUri.toString(), actualSha, "done")
+            _incomingFileEvents.tryEmit(IncomingFileEvent(fileName, originName, savedUri.toString()))
+        } catch (_: Exception) {
+            repository.updateTransferStatus(rowId, "failed")
+        } finally {
+            tmpFile.delete()
+            clearProgress(rowId)
+        }
+    }
+
+    private fun saveDownloadedFile(tmpFile: File, fileName: String, mimeType: String): Uri {
+        val isImage = mimeType.startsWith("image/")
+        val cr = context.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = if (isImage) {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            }
+            val relPath = if (isImage) {
+                "${Environment.DIRECTORY_PICTURES}/Tools3000"
+            } else {
+                "${Environment.DIRECTORY_DOWNLOADS}/Tools3000"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            }
+            val uri = cr.insert(collection, values) ?: throw IllegalStateException("insert_failed")
+            cr.openOutputStream(uri)?.use { out ->
+                tmpFile.inputStream().use { it.copyTo(out, 64 * 1024) }
+            } ?: throw IllegalStateException("open_output_failed")
+            return uri
+        }
+        val dir = context.getExternalFilesDir(if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS)
+            ?: context.filesDir
+        val dest = File(File(dir, "Tools3000").apply { mkdirs() }, fileName)
+        tmpFile.copyTo(dest, overwrite = true)
+        return Uri.fromFile(dest)
+    }
+
+    private fun setProgress(id: Long, progress: Float) {
+        _transferProgress.value = _transferProgress.value + (id to progress)
+    }
+
+    private fun clearProgress(id: Long) {
+        _transferProgress.value = _transferProgress.value - id
     }
 
     private fun closeActiveSocket() {

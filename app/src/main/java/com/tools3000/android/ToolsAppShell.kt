@@ -97,6 +97,7 @@ fun ToolsAppShell(
     val outboxCount by repository.outboxCount.collectAsState(initial = 0)
     val connectionState by syncEngine.connectionState.collectAsState()
     val updateState by appUpdater.state.collectAsState()
+    val transferProgress by syncEngine.transferProgress.collectAsState()
 
     var currentTab by remember { mutableStateOf(MainTab.CLIPBOARD) }
     var activeTool by remember { mutableStateOf<ToolRoute?>(null) }
@@ -126,9 +127,10 @@ fun ToolsAppShell(
             ).show()
         } else if (incoming.uris.isNotEmpty()) {
             incoming.uris.forEach { uri -> repository.queueOutgoingUri(uri) }
+            syncEngine.triggerUploadPending()
             currentTab = MainTab.TRANSFER
             activeTool = null
-            Toast.makeText(context, "已加入 ${incoming.uris.size} 个待传文件", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已加入 ${incoming.uris.size} 个文件并开始传输", Toast.LENGTH_SHORT).show()
         }
         onConsumeShared()
     }
@@ -346,11 +348,16 @@ fun ToolsAppShell(
                     )
                     MainTab.TRANSFER -> TransferScreen(
                         transfers = transfers,
+                        progressMap = transferProgress,
                         onQueueUris = { uris ->
                             scope.launch {
                                 uris.forEach { repository.queueOutgoingUri(it) }
-                                Toast.makeText(context, "已加入 ${uris.size} 个待传任务", Toast.LENGTH_SHORT).show()
+                                syncEngine.triggerUploadPending()
+                                Toast.makeText(context, "已加入 ${uris.size} 个文件并尝试传输", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onRetryUpload = { item ->
+                            syncEngine.retryUpload(item)
                         },
                         onDeleteTransfer = { id ->
                             scope.launch { repository.deleteTransfer(id) }

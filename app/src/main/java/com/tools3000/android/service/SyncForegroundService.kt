@@ -60,6 +60,12 @@ class SyncForegroundService : Service() {
                 }
             }
         }
+
+        scope.launch {
+            app.syncEngine.incomingFileEvents.collect { evt ->
+                showIncomingFileNotification(evt.fileName, evt.originName)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -143,11 +149,31 @@ class SyncForegroundService : Service() {
         nm.notify(INCOMING_NOTIFY_ID, notification)
     }
 
+    private fun showIncomingFileNotification(fileName: String, originName: String) {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            fileName.hashCode(),
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_INCOMING)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("已收到来自 $originName 的文件")
+            .setContentText(fileName)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setContentIntent(openIntent)
+            .build()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(FILE_NOTIFY_ID, notification)
+    }
+
     companion object {
         const val CHANNEL_STATUS = "tools3000_sync_status"
         const val CHANNEL_INCOMING = "tools3000_sync_incoming"
         const val STATUS_NOTIFY_ID = 3001
         const val INCOMING_NOTIFY_ID = 3002
+        const val FILE_NOTIFY_ID = 3003
         const val ACTION_STOP = "com.tools3000.android.ACTION_STOP_SYNC"
 
         fun start(context: Context) {

@@ -172,24 +172,34 @@ class AppRepository(
             createdAtMs = now,
         )
         val id = db.transferDao().insert(entity)
-        val payload = buildJsonObject {
-            put("transferId", id)
-            put("fileName", fileName)
-            put("mimeType", mimeType)
-            put("sizeBytes", sizeBytes)
-            put("sha256", sha256)
-            put("localUri", uri.toString())
-        }
-        db.outboxDao().insert(
-            OutboxEntity(
-                type = "file.send",
-                payloadJson = Json.encodeToString(payload),
-                contentHash = sha256.ifBlank { HashUtils.sha256Hex("$fileName:$sizeBytes:$now") },
-                createdAtMs = now,
-            ),
-        )
         entity.copy(id = id)
     }
+
+    suspend fun insertIncomingTransfer(
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        sha256: String,
+        status: String = "downloading",
+    ): Long = db.transferDao().insert(
+        TransferEntity(
+            direction = "receive",
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            sha256 = sha256,
+            localUri = "",
+            status = status,
+            createdAtMs = System.currentTimeMillis(),
+        ),
+    )
+
+    suspend fun getPendingUploads(): List<TransferEntity> = db.transferDao().getPendingUploads()
+
+    suspend fun updateTransferStatus(id: Long, status: String) = db.transferDao().updateStatus(id, status)
+
+    suspend fun updateTransferDownloaded(id: Long, localUri: String, sha256: String, status: String) =
+        db.transferDao().updateDownloaded(id, localUri, sha256, status)
 
     suspend fun deleteTransfer(id: Long) {
         db.transferDao().deleteById(id)
