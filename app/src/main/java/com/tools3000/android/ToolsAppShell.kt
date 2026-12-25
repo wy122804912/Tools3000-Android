@@ -1,0 +1,354 @@
+package com.tools3000.android
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.tools3000.android.data.AndroidClipboardHelper
+import com.tools3000.android.data.AppRepository
+import com.tools3000.android.feature.clipboard.ClipboardScreen
+import com.tools3000.android.feature.devtools.CodecToolScreen
+import com.tools3000.android.feature.devtools.JsonToolScreen
+import com.tools3000.android.feature.devtools.TimestampToolScreen
+import com.tools3000.android.feature.devtools.ToolRoute
+import com.tools3000.android.feature.devtools.ToolboxHubScreen
+import com.tools3000.android.feature.ocr.OcrToolScreen
+import com.tools3000.android.feature.qr.QrToolScreen
+import com.tools3000.android.feature.settings.SettingsScreen
+import com.tools3000.android.feature.transfer.TransferScreen
+import com.tools3000.android.theme.StatusCapsule
+import com.tools3000.android.theme.ToolsTheme
+import kotlinx.coroutines.launch
+
+enum class MainTab(val label: String, val icon: ImageVector) {
+    CLIPBOARD("剪贴板", Icons.Outlined.ContentPaste),
+    TRANSFER("互传", Icons.Outlined.SwapHoriz),
+    TOOLBOX("工具箱", Icons.Outlined.Build),
+    SETTINGS("设备", Icons.Outlined.Settings),
+}
+
+data class SharedIncoming(
+    val text: String? = null,
+    val uris: List<Uri> = emptyList(),
+)
+
+@Composable
+fun ToolsAppShell(
+    repository: AppRepository,
+    sharedIncoming: SharedIncoming?,
+    onConsumeShared: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = ToolsTheme.colors
+
+    val settings by repository.settings.collectAsState(initial = com.tools3000.android.data.prefs.UserSettings())
+    val clipboardItems by repository.clipboardItems.collectAsState(initial = emptyList())
+    val transfers by repository.transfers.collectAsState(initial = emptyList())
+    val devices by repository.pairedDevices.collectAsState(initial = emptyList())
+    val outboxCount by repository.outboxCount.collectAsState(initial = 0)
+
+    var currentTab by remember { mutableStateOf(MainTab.CLIPBOARD) }
+    var activeTool by remember { mutableStateOf<ToolRoute?>(null) }
+    var toolSeedText by remember { mutableStateOf("") }
+    var pendingOcrUri by remember { mutableStateOf<Uri?>(null) }
+
+    BackHandler(enabled = activeTool != null) {
+        activeTool = null
+    }
+
+    LaunchedEffect(sharedIncoming) {
+        val incoming = sharedIncoming ?: return@LaunchedEffect
+        if (!incoming.text.isNullOrBlank()) {
+            repository.saveClipboardText(incoming.text, sourceDevice = "系统分享", enqueueSend = true)
+            currentTab = MainTab.CLIPBOARD
+            activeTool = null
+            Toast.makeText(context, "已收录分享文本并加入待同步队列", Toast.LENGTH_SHORT).show()
+        } else if (incoming.uris.isNotEmpty()) {
+            incoming.uris.forEach { uri -> repository.queueOutgoingUri(uri) }
+            currentTab = MainTab.TRANSFER
+            activeTool = null
+            Toast.makeText(context, "已加入 ${incoming.uris.size} 个待传文件", Toast.LENGTH_SHORT).show()
+        }
+        onConsumeShared()
+    }
+
+    fun sendTextToPc(text: String) {
+        if (text.isBlank()) return
+        scope.launch {
+            repository.saveClipboardText(text, sourceDevice = "本机", enqueueSend = true)
+            Toast.makeText(context, "已加入待同步队列（连接电脑后自动发送）", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val topTitle = when (activeTool) {
+        ToolRoute.JSON -> "JSON 工坊"
+        ToolRoute.CODEC -> "编解码 / 哈希"
+        ToolRoute.TIMESTAMP -> "时间戳转换"
+        ToolRoute.QR_GENERATE -> "生成二维码"
+        ToolRoute.QR_SCAN -> "扫码识别"
+        ToolRoute.OCR -> "拍照 OCR"
+        null -> when (currentTab) {
+            MainTab.CLIPBOARD -> "剪贴板"
+            MainTab.TRANSFER -> "文件与图片互传"
+            MainTab.TOOLBOX -> "工具箱"
+            MainTab.SETTINGS -> "设备与设置"
+        }
+    }
+
+    val statusLabel = when {
+        outboxCount > 0 -> "离线队列 ($outboxCount)"
+        devices.isNotEmpty() -> devices.first().name
+        else -> "未配对"
+    }
+    val statusDotColor = when {
+        outboxCount > 0 -> colors.warning
+        devices.isNotEmpty() -> colors.accent
+        else -> colors.textMuted
+    }
+
+    Scaffold(
+        containerColor = colors.windowBg,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.windowBg),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeTool != null) {
+                            IconButton(
+                                onClick = { activeTool = null },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = colors.textPrimary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = topTitle,
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                    StatusCapsule(
+                        label = statusLabel,
+                        dotColor = statusDotColor,
+                        onClick = {
+                            activeTool = null
+                            currentTab = MainTab.SETTINGS
+                        },
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = colors.borderHairline)
+            }
+        },
+        bottomBar = {
+            if (activeTool == null) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 1.dp, color = colors.borderHairline)
+                    NavigationBar(
+                        containerColor = colors.secondaryBg,
+                        tonalElevation = 0.dp,
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = colors.accent,
+                                    selectedTextColor = colors.accent,
+                                    unselectedIconColor = colors.textMuted,
+                                    unselectedTextColor = colors.textMuted,
+                                    indicatorColor = colors.accentContainer,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (activeTool) {
+                ToolRoute.JSON -> JsonToolScreen(
+                    initialText = toolSeedText,
+                    onSendToPc = { sendTextToPc(it) },
+                )
+                ToolRoute.CODEC -> CodecToolScreen(
+                    initialText = toolSeedText,
+                    onSendToPc = { sendTextToPc(it) },
+                )
+                ToolRoute.TIMESTAMP -> TimestampToolScreen(
+                    onSendToPc = { sendTextToPc(it) },
+                )
+                ToolRoute.QR_GENERATE, ToolRoute.QR_SCAN -> QrToolScreen(
+                    initialTabScan = activeTool == ToolRoute.QR_SCAN,
+                    initialText = toolSeedText,
+                    onSendToPc = { sendTextToPc(it) },
+                    onSavePairedDevice = { device ->
+                        scope.launch { repository.upsertDevice(device) }
+                    },
+                    onOpenJsonWith = { raw ->
+                        toolSeedText = raw
+                        activeTool = ToolRoute.JSON
+                    },
+                )
+                ToolRoute.OCR -> OcrToolScreen(
+                    initialImageUri = pendingOcrUri,
+                    onConsumeInitialUri = { pendingOcrUri = null },
+                    onSendToPc = { sendTextToPc(it) },
+                    onOpenJsonWith = { raw ->
+                        toolSeedText = raw
+                        activeTool = ToolRoute.JSON
+                    },
+                )
+                null -> when (currentTab) {
+                    MainTab.CLIPBOARD -> ClipboardScreen(
+                        items = clipboardItems,
+                        onReadSystemClipboard = {
+                            val text = AndroidClipboardHelper.readText(context)
+                            if (text == null) {
+                                Toast.makeText(context, "系统剪贴板为空", Toast.LENGTH_SHORT).show()
+                            } else {
+                                scope.launch {
+                                    repository.saveClipboardText(text, sourceDevice = "本机")
+                                    Toast.makeText(context, "已收录到历史", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onAddText = { raw ->
+                            scope.launch { repository.saveClipboardText(raw, sourceDevice = "手动新建") }
+                        },
+                        onTogglePin = { item ->
+                            scope.launch { repository.togglePin(item) }
+                        },
+                        onUpdateNote = { item, note ->
+                            scope.launch { repository.updateNote(item, note) }
+                        },
+                        onSendToPc = { item ->
+                            scope.launch {
+                                repository.enqueueClipboard(item)
+                                Toast.makeText(context, "已加入待同步队列", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDelete = { item ->
+                            scope.launch { repository.deleteClipboard(item) }
+                        },
+                        onClearUnpinned = {
+                            scope.launch { repository.clearUnpinnedClipboard() }
+                        },
+                        onOpenQr = { text ->
+                            toolSeedText = text
+                            activeTool = ToolRoute.QR_GENERATE
+                        },
+                    )
+                    MainTab.TRANSFER -> TransferScreen(
+                        transfers = transfers,
+                        onQueueUris = { uris ->
+                            scope.launch {
+                                uris.forEach { repository.queueOutgoingUri(it) }
+                                Toast.makeText(context, "已加入 ${uris.size} 个待传任务", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDeleteTransfer = { id ->
+                            scope.launch { repository.deleteTransfer(id) }
+                        },
+                        onClearAll = {
+                            scope.launch { repository.clearTransfers() }
+                        },
+                        onSendImageToOcr = { uri ->
+                            pendingOcrUri = uri
+                            activeTool = ToolRoute.OCR
+                        },
+                    )
+                    MainTab.TOOLBOX -> ToolboxHubScreen(
+                        onOpenTool = { route ->
+                            toolSeedText = ""
+                            activeTool = route
+                        },
+                    )
+                    MainTab.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        devices = devices,
+                        outboxCount = outboxCount,
+                        onSetThemeMode = { mode -> scope.launch { repository.settingsStore.setThemeMode(mode) } },
+                        onSetMaterial = { mat -> scope.launch { repository.settingsStore.setMaterial(mat) } },
+                        onSetAccent = { accent -> scope.launch { repository.settingsStore.setAccent(accent) } },
+                        onAddDevice = { dev -> scope.launch { repository.upsertDevice(dev) } },
+                        onRemoveDevice = { id -> scope.launch { repository.removeDevice(id) } },
+                        onClearOutbox = { scope.launch { repository.clearOutbox() } },
+                        onOpenQrScan = { activeTool = ToolRoute.QR_SCAN },
+                    )
+                }
+            }
+        }
+    }
+}

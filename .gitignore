@@ -1,0 +1,33 @@
+# Gradle 与构建缓存
+.gradle/
+**/build/
+*.hprof
+captures/
+
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+.externalNativeBuild/
+.cxx/
+
+# 本机路径与签名配置（禁止提交密钥）
+local.properties
+*.jks
+*.keystore
+keystore.properties
+
+# APK / AAB 产物
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# 日志与临时文件
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db

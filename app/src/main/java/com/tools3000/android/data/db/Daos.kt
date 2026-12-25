@@ -1,0 +1,78 @@
+package com.tools3000.android.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ClipboardDao {
+    @Query(
+        "SELECT * FROM clipboard_items WHERE deleted = 0 ORDER BY pinned DESC, updatedAtMs DESC",
+    )
+    fun observeAll(): Flow<List<ClipboardEntity>>
+
+    @Query("SELECT * FROM clipboard_items WHERE contentHash = :hash LIMIT 1")
+    suspend fun findByHash(hash: String): ClipboardEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ClipboardEntity): Long
+
+    @Query("UPDATE clipboard_items SET pinned = :pinned, updatedAtMs = :now WHERE id = :id")
+    suspend fun setPinned(id: Long, pinned: Boolean, now: Long)
+
+    @Query("UPDATE clipboard_items SET note = :note, updatedAtMs = :now WHERE id = :id")
+    suspend fun setNote(id: Long, note: String, now: Long)
+
+    @Query("UPDATE clipboard_items SET deleted = 1, updatedAtMs = :now WHERE id = :id")
+    suspend fun softDelete(id: Long, now: Long)
+
+    @Query("DELETE FROM clipboard_items WHERE deleted = 0 AND pinned = 0")
+    suspend fun clearUnpinned()
+}
+
+@Dao
+interface OutboxDao {
+    @Query("SELECT * FROM outbox ORDER BY createdAtMs ASC")
+    fun observeAll(): Flow<List<OutboxEntity>>
+
+    @Query("SELECT COUNT(*) FROM outbox")
+    fun observeCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: OutboxEntity): Long
+
+    @Query("DELETE FROM outbox WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM outbox")
+    suspend fun clearAll()
+}
+
+@Dao
+interface TransferDao {
+    @Query("SELECT * FROM transfers ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<TransferEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: TransferEntity): Long
+
+    @Query("DELETE FROM transfers WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM transfers")
+    suspend fun clearAll()
+}
+
+@Dao
+interface PairedDeviceDao {
+    @Query("SELECT * FROM paired_devices ORDER BY lastSeenMs DESC")
+    fun observeAll(): Flow<List<PairedDeviceEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(device: PairedDeviceEntity)
+
+    @Query("DELETE FROM paired_devices WHERE deviceId = :deviceId")
+    suspend fun deleteById(deviceId: String)
+}

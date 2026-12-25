@@ -1,0 +1,361 @@
+package com.tools3000.android.feature.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.tools3000.android.BuildConfig
+import com.tools3000.android.data.db.PairedDeviceEntity
+import com.tools3000.android.data.prefs.UserSettings
+import com.tools3000.android.theme.AccentPreset
+import com.tools3000.android.theme.CodeBadge
+import com.tools3000.android.theme.SectionHeader
+import com.tools3000.android.theme.SurfaceMaterial
+import com.tools3000.android.theme.TabularNumberStyle
+import com.tools3000.android.theme.ThemeMode
+import com.tools3000.android.theme.ToolsActionChip
+import com.tools3000.android.theme.ToolsCard
+import com.tools3000.android.theme.ToolsPill
+import com.tools3000.android.theme.ToolsTheme
+import java.util.UUID
+
+@Composable
+fun SettingsScreen(
+    settings: UserSettings,
+    devices: List<PairedDeviceEntity>,
+    outboxCount: Int,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetMaterial: (SurfaceMaterial) -> Unit,
+    onSetAccent: (AccentPreset) -> Unit,
+    onAddDevice: (PairedDeviceEntity) -> Unit,
+    onRemoveDevice: (String) -> Unit,
+    onClearOutbox: () -> Unit,
+    onOpenQrScan: () -> Unit,
+) {
+    val colors = ToolsTheme.colors
+    var showAddDevice by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+    ) {
+        item {
+            SectionHeader(title = "已配对电脑")
+            Spacer(modifier = Modifier.height(6.dp))
+            ToolsCard {
+                if (devices.isEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text("尚未配对桌面端 Tools3000", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "支持局域网 mDNS 自动发现（如 192.168.3.*）与 OpenVPN 地址自动回落；桌面端同步网关将在 M2 接入。",
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        devices.forEach { dev ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.secondaryBg, RoundedCornerShape(10.dp))
+                                    .border(1.dp, colors.borderHairline, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(dev.name, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                                    CodeBadge(text = "待 M2 握手")
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "局域网：${dev.lanHost.ifBlank { "未配置" }}:${dev.port}",
+                                    color = colors.textSecondary,
+                                    style = TabularNumberStyle,
+                                )
+                                if (dev.vpnHost.isNotBlank()) {
+                                    Text(
+                                        text = "OpenVPN：${dev.vpnHost}:${dev.port}",
+                                        color = colors.textSecondary,
+                                        style = TabularNumberStyle,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                ToolsActionChip(
+                                    icon = Icons.Outlined.DeleteOutline,
+                                    label = "移除设备",
+                                    tint = colors.danger,
+                                    onClick = { onRemoveDevice(dev.deviceId) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onOpenQrScan,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("扫码配对", color = colors.onAccent)
+                    }
+                    OutlinedButton(
+                        onClick = { showAddDevice = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("手动添加", color = colors.textPrimary)
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader(title = "离线发送队列")
+            Spacer(modifier = Modifier.height(6.dp))
+            ToolsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("待补推条目", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (outboxCount == 0) "队列为空" else "共 $outboxCount 条记录等待连接桌面端后自动同步",
+                            color = colors.textMuted,
+                            style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                        )
+                    }
+                    if (outboxCount > 0) {
+                        ToolsPill(label = "清空队列", accentColor = colors.danger, onClick = onClearOutbox)
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader(title = "外观与表面材质")
+            Spacer(modifier = Modifier.height(6.dp))
+            ToolsCard {
+                Text("明暗模式", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        ToolsPill(
+                            label = mode.label,
+                            selected = settings.themeMode == mode,
+                            onClick = { onSetThemeMode(mode) },
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Text("表面材质（对齐 Tools3000 桌面端）", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SurfaceMaterial.entries.forEach { mat ->
+                        val selected = settings.material == mat
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) colors.accentContainer else colors.secondaryBg)
+                                .border(
+                                    1.dp,
+                                    if (selected) colors.accent.copy(alpha = 0.6f) else colors.borderHairline,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable { onSetMaterial(mat) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(mat.label, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(mat.desc, color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (selected) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Text("强调色（6 款宝石色盘）", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    AccentPreset.entries.forEach { preset ->
+                        val swatch = if (colors.isDark) preset.dark else preset.light
+                        val selected = settings.accentPreset == preset
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSetAccent(preset) }
+                                .padding(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .background(swatch, CircleShape)
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) colors.textPrimary else colors.borderHairline,
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.onAccent, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = preset.label.take(2),
+                                color = if (selected) colors.textPrimary else colors.textMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader(title = "隐私边界与版本")
+            Spacer(modifier = Modifier.height(6.dp))
+            ToolsCard {
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.success, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "默认零第三方云服务依赖。密码库记录、密码生成器结果与本地敏感文件路径绝不进入同步通道。",
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Tools3000-Android", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    CodeBadge(text = "v${BuildConfig.VERSION_NAME}")
+                }
+            }
+        }
+    }
+
+    if (showAddDevice) {
+        var name by remember { mutableStateOf("WORK-PC") }
+        var lanHost by remember { mutableStateOf("192.168.3.") }
+        var vpnHost by remember { mutableStateOf("") }
+        var portText by remember { mutableStateOf(settings.defaultPort.toString()) }
+        AlertDialog(
+            onDismissRequest = { showAddDevice = false },
+            containerColor = colors.cardBg,
+            title = { Text("手动添加电脑", color = colors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("设备名") }, singleLine = true)
+                    OutlinedTextField(value = lanHost, onValueChange = { lanHost = it }, label = { Text("局域网 IP（如 192.168.3.52）") }, singleLine = true)
+                    OutlinedTextField(value = vpnHost, onValueChange = { vpnHost = it }, label = { Text("OpenVPN IP（可选）") }, singleLine = true)
+                    OutlinedTextField(value = portText, onValueChange = { portText = it }, label = { Text("端口") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val port = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: 18300
+                        onAddDevice(
+                            PairedDeviceEntity(
+                                deviceId = "manual-${UUID.randomUUID()}",
+                                name = name.trim().ifBlank { "WORK-PC" },
+                                lanHost = lanHost.trim(),
+                                vpnHost = vpnHost.trim(),
+                                port = port,
+                                lastSeenMs = System.currentTimeMillis(),
+                            ),
+                        )
+                        showAddDevice = false
+                    },
+                ) {
+                    Text("保存", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDevice = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
+    }
+}
