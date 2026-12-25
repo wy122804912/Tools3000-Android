@@ -4,6 +4,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,16 +13,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,6 +35,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,34 +43,43 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.data.AndroidClipboardHelper
 import com.tools3000.android.data.AppRepository
 import com.tools3000.android.data.HashUtils
 import com.tools3000.android.data.StorageSummary
-import com.tools3000.android.feature.qr.ParsedQrPayload
-import com.tools3000.android.feature.update.AppUpdater
-import com.tools3000.android.feature.update.InstallLaunchResult
-import com.tools3000.android.service.SyncForegroundService
-import com.tools3000.android.sync.ChannelKind
-import com.tools3000.android.sync.ConnectionState
-import com.tools3000.android.sync.SyncEngine
 import com.tools3000.android.feature.clipboard.ClipboardScreen
+import com.tools3000.android.feature.clipboard.ClipboardSmartDetector
+import com.tools3000.android.feature.clipboard.SmartClipType
+import com.tools3000.android.feature.devtools.CodecMode
 import com.tools3000.android.feature.devtools.CodecToolScreen
 import com.tools3000.android.feature.devtools.JsonToolScreen
 import com.tools3000.android.feature.devtools.TimestampToolScreen
 import com.tools3000.android.feature.devtools.ToolRoute
 import com.tools3000.android.feature.devtools.ToolboxHubScreen
 import com.tools3000.android.feature.ocr.OcrToolScreen
+import com.tools3000.android.feature.qr.ParsedQrPayload
 import com.tools3000.android.feature.qr.QrToolScreen
 import com.tools3000.android.feature.settings.SettingsScreen
 import com.tools3000.android.feature.transfer.TransferScreen
+import com.tools3000.android.feature.update.AppUpdater
+import com.tools3000.android.feature.update.InstallLaunchResult
+import com.tools3000.android.service.SyncForegroundService
+import com.tools3000.android.sync.ChannelKind
+import com.tools3000.android.sync.ConnectionState
+import com.tools3000.android.sync.SyncEngine
+import com.tools3000.android.sync.selectTargetDevice
+import com.tools3000.android.theme.CodeBadge
 import com.tools3000.android.theme.StatusCapsule
+import com.tools3000.android.theme.TabularNumberStyle
 import com.tools3000.android.theme.ToolsTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -78,6 +93,7 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 
 data class SharedIncoming(
     val text: String? = null,
+    val inspectText: String? = null,
     val uris: List<Uri> = emptyList(),
 )
 
@@ -88,6 +104,7 @@ fun ToolsAppShell(
     appUpdater: AppUpdater,
     sharedIncoming: SharedIncoming?,
     onConsumeShared: () -> Unit,
+    clipboardResumeTick: Int = 0,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -105,8 +122,18 @@ fun ToolsAppShell(
     var currentTab by remember { mutableStateOf(MainTab.CLIPBOARD) }
     var activeTool by remember { mutableStateOf<ToolRoute?>(null) }
     var toolSeedText by remember { mutableStateOf("") }
+    var codecInitialMode by remember { mutableStateOf(CodecMode.BASE64) }
     var pendingOcrUri by remember { mutableStateOf<Uri?>(null) }
     var storageSummary by remember { mutableStateOf(StorageSummary()) }
+    var showDeviceSwitcher by remember { mutableStateOf(false) }
+    var detectedClipboardBanner by remember { mutableStateOf<String?>(null) }
+    var lastHandledClipboardHash by remember { mutableStateOf("") }
+    val latestClipboardItems by rememberUpdatedState(clipboardItems)
+
+    val pairedValidDevices = remember(devices) { devices.filter { it.protectedSecret.isNotBlank() } }
+    val effectiveActiveDeviceId = remember(devices, settings.activeDeviceId) {
+        selectTargetDevice(devices, settings.activeDeviceId)?.deviceId.orEmpty()
+    }
 
     fun refreshStorage() {
         scope.launch {
@@ -135,9 +162,39 @@ fun ToolsAppShell(
         }
     }
 
+    LaunchedEffect(clipboardResumeTick) {
+        if (clipboardResumeTick <= 0) return@LaunchedEffect
+        val text = AndroidClipboardHelper.readText(context)?.trimEnd()
+        if (text.isNullOrBlank()) return@LaunchedEffect
+        val hash = HashUtils.sha256Hex(text)
+        if (syncEngine.echoGuard.shouldIgnore(hash)) return@LaunchedEffect
+        if (hash == lastHandledClipboardHash) return@LaunchedEffect
+        val latestHash = latestClipboardItems.firstOrNull()?.contentHash
+        if (hash == latestHash) {
+            detectedClipboardBanner = null
+            return@LaunchedEffect
+        }
+        detectedClipboardBanner = text
+    }
+
     LaunchedEffect(sharedIncoming) {
         val incoming = sharedIncoming ?: return@LaunchedEffect
-        if (!incoming.text.isNullOrBlank()) {
+        if (!incoming.inspectText.isNullOrBlank()) {
+            val inspect = incoming.inspectText
+            toolSeedText = inspect
+            when (ClipboardSmartDetector.detect(inspect)?.type) {
+                SmartClipType.JSON -> activeTool = ToolRoute.JSON
+                SmartClipType.JWT -> {
+                    codecInitialMode = CodecMode.JWT
+                    activeTool = ToolRoute.CODEC
+                }
+                SmartClipType.TIMESTAMP -> activeTool = ToolRoute.TIMESTAMP
+                else -> {
+                    codecInitialMode = CodecMode.BASE64
+                    activeTool = ToolRoute.CODEC
+                }
+            }
+        } else if (!incoming.text.isNullOrBlank()) {
             val sent = syncEngine.sendClipboardText(incoming.text, sourceDevice = "系统分享")
             currentTab = MainTab.CLIPBOARD
             activeTool = null
@@ -184,7 +241,16 @@ fun ToolsAppShell(
     }
 
     val statusLabel = when (val st = connectionState) {
-        is ConnectionState.Connected -> if (outboxCount > 0) "${st.channel.label} · 队列($outboxCount)" else "${st.channel.label} · ${st.host}"
+        is ConnectionState.Connected -> {
+            if (pairedValidDevices.size >= 2) {
+                val base = "${st.deviceName} · ${st.channel.label}"
+                if (outboxCount > 0) "$base ($outboxCount)" else base
+            } else if (outboxCount > 0) {
+                "${st.channel.label} · 队列($outboxCount)"
+            } else {
+                "${st.channel.label} · ${st.host}"
+            }
+        }
         is ConnectionState.Connecting -> "连接中..."
         is ConnectionState.Disconnected -> if (outboxCount > 0) "离线队列 ($outboxCount)" else "未连接"
         ConnectionState.Unpaired -> if (outboxCount > 0) "离线队列 ($outboxCount)" else "未配对"
@@ -236,8 +302,12 @@ fun ToolsAppShell(
                         label = statusLabel,
                         dotColor = statusDotColor,
                         onClick = {
-                            activeTool = null
-                            currentTab = MainTab.SETTINGS
+                            if (pairedValidDevices.size >= 2) {
+                                showDeviceSwitcher = true
+                            } else {
+                                activeTool = null
+                                currentTab = MainTab.SETTINGS
+                            }
                         },
                     )
                 }
@@ -300,9 +370,11 @@ fun ToolsAppShell(
                 )
                 ToolRoute.CODEC -> CodecToolScreen(
                     initialText = toolSeedText,
+                    initialMode = codecInitialMode,
                     onSendToPc = { sendTextToPc(it) },
                 )
                 ToolRoute.TIMESTAMP -> TimestampToolScreen(
+                    initialText = toolSeedText,
                     onSendToPc = { sendTextToPc(it) },
                 )
                 ToolRoute.QR_GENERATE, ToolRoute.QR_SCAN -> QrToolScreen(
@@ -333,6 +405,22 @@ fun ToolsAppShell(
                 null -> when (currentTab) {
                     MainTab.CLIPBOARD -> ClipboardScreen(
                         items = clipboardItems,
+                        detectedClipboardBanner = detectedClipboardBanner,
+                        onSendDetectedClipboard = {
+                            val text = detectedClipboardBanner
+                            if (!text.isNullOrBlank()) {
+                                lastHandledClipboardHash = HashUtils.sha256Hex(text)
+                                detectedClipboardBanner = null
+                                sendTextToPc(text)
+                            }
+                        },
+                        onDismissDetectedClipboard = {
+                            val text = detectedClipboardBanner
+                            if (!text.isNullOrBlank()) {
+                                lastHandledClipboardHash = HashUtils.sha256Hex(text)
+                            }
+                            detectedClipboardBanner = null
+                        },
                         onReadSystemClipboard = {
                             val text = AndroidClipboardHelper.readText(context)
                             if (text == null) {
@@ -340,6 +428,8 @@ fun ToolsAppShell(
                             } else {
                                 scope.launch {
                                     repository.saveClipboardText(text, sourceDevice = "本机")
+                                    lastHandledClipboardHash = HashUtils.sha256Hex(text.trimEnd())
+                                    detectedClipboardBanner = null
                                     Toast.makeText(context, "已收录到历史", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -365,6 +455,19 @@ fun ToolsAppShell(
                         onOpenQr = { text ->
                             toolSeedText = text
                             activeTool = ToolRoute.QR_GENERATE
+                        },
+                        onOpenJson = { text ->
+                            toolSeedText = text
+                            activeTool = ToolRoute.JSON
+                        },
+                        onOpenJwt = { text ->
+                            toolSeedText = text
+                            codecInitialMode = CodecMode.JWT
+                            activeTool = ToolRoute.CODEC
+                        },
+                        onOpenTimestamp = { text ->
+                            toolSeedText = text
+                            activeTool = ToolRoute.TIMESTAMP
                         },
                     )
                     MainTab.TRANSFER -> TransferScreen(
@@ -411,6 +514,7 @@ fun ToolsAppShell(
                     MainTab.TOOLBOX -> ToolboxHubScreen(
                         onOpenTool = { route ->
                             toolSeedText = ""
+                            codecInitialMode = CodecMode.BASE64
                             activeTool = route
                         },
                     )
@@ -437,6 +541,12 @@ fun ToolsAppShell(
                             SyncForegroundService.start(context)
                             syncEngine.triggerReconnect(manual = true)
                         },
+                        activeDeviceId = effectiveActiveDeviceId,
+                        onSelectActiveDevice = { id ->
+                            val devName = devices.firstOrNull { it.deviceId == id }?.name ?: "目标电脑"
+                            syncEngine.selectActiveDevice(id)
+                            Toast.makeText(context, "正在切换至 $devName", Toast.LENGTH_SHORT).show()
+                        },
                         onAddDevice = { dev -> scope.launch { repository.upsertDevice(dev); syncEngine.triggerReconnect() } },
                         onUpdateDeviceEndpoints = { id, lanHost, vpnHost, port ->
                             scope.launch {
@@ -444,7 +554,12 @@ fun ToolsAppShell(
                                 syncEngine.triggerReconnect(manual = true)
                             }
                         },
-                        onRemoveDevice = { id -> scope.launch { repository.removeDevice(id); syncEngine.triggerReconnect() } },
+                        onRemoveDevice = { id ->
+                            scope.launch {
+                                repository.removeDevice(id)
+                                syncEngine.handleDeviceRemoved(id)
+                            }
+                        },
                         onClearOutbox = { scope.launch { repository.clearOutbox() } },
                         onRefreshStorage = { refreshStorage() },
                         onClearAppCaches = {
@@ -504,5 +619,98 @@ fun ToolsAppShell(
                 }
             }
         }
+    }
+
+    if (showDeviceSwitcher) {
+        AlertDialog(
+            onDismissRequest = { showDeviceSwitcher = false },
+            containerColor = colors.cardBg,
+            title = { Text("切换目标电脑", color = colors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pairedValidDevices.forEach { dev ->
+                        val isTarget = dev.deviceId == effectiveActiveDeviceId
+                        val connectedHere = (connectionState as? ConnectionState.Connected)?.takeIf {
+                            it.deviceId == dev.deviceId
+                        }
+                        val shape = RoundedCornerShape(10.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(colors.secondaryBg, shape)
+                                .border(
+                                    1.dp,
+                                    if (isTarget) colors.accent.copy(alpha = 0.6f) else colors.borderHairline,
+                                    shape,
+                                )
+                                .clickable {
+                                    showDeviceSwitcher = false
+                                    syncEngine.selectActiveDevice(dev.deviceId)
+                                    Toast.makeText(context, "正在切换至 ${dev.name}", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = dev.name,
+                                    color = colors.textPrimary,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                when {
+                                    connectedHere != null -> CodeBadge(
+                                        text = "${connectedHere.channel.label}在线",
+                                        color = if (connectedHere.channel == ChannelKind.LAN) colors.success else colors.accent,
+                                    )
+                                    isTarget -> CodeBadge(text = "当前目标", color = colors.accent)
+                                    else -> CodeBadge(text = "离线")
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            val hostSummary = buildString {
+                                if (dev.lanHost.isNotBlank()) append("LAN ${dev.lanHost}")
+                                if (dev.vpnHost.isNotBlank()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("VPN ${dev.vpnHost}")
+                                }
+                                if (isEmpty()) append("端口 ${dev.port}")
+                            }
+                            Text(
+                                text = hostSummary,
+                                color = colors.textMuted,
+                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeviceSwitcher = false
+                        SyncForegroundService.start(context)
+                        syncEngine.triggerReconnect(manual = true)
+                    },
+                ) {
+                    Text("立即重连", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDeviceSwitcher = false
+                        activeTool = null
+                        currentTab = MainTab.SETTINGS
+                    },
+                ) {
+                    Text("设备管理", color = colors.textSecondary)
+                }
+            },
+        )
     }
 }

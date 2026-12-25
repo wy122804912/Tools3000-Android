@@ -1,6 +1,19 @@
 package com.tools3000.android.sync
 
+import com.tools3000.android.data.db.PairedDeviceEntity
 import kotlinx.serialization.Serializable
+
+internal fun selectTargetDevice(
+    devices: List<PairedDeviceEntity>,
+    activeDeviceId: String,
+): PairedDeviceEntity? {
+    val valid = devices.filter { it.protectedSecret.isNotBlank() }
+    if (valid.isEmpty()) return null
+    if (activeDeviceId.isNotBlank()) {
+        valid.firstOrNull { it.deviceId == activeDeviceId }?.let { return it }
+    }
+    return valid.first()
+}
 
 enum class ChannelKind(val label: String) {
     LAN("局域网"),

@@ -74,6 +74,32 @@
             android:taskAffinity=""
             android:theme="@style/Theme.Tools3000.Transparent" />
 
+        <activity
+            android:name=".service.ProcessTextSendActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="发到 Tools3000"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Tools3000.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <activity-alias
+            android:name=".ProcessTextInspectAlias"
+            android:exported="true"
+            android:label="Tools3000 解析"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".service.SyncForegroundService"
             android:exported="false"

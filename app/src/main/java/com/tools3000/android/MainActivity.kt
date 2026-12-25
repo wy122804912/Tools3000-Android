@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.lifecycleScope
 import com.tools3000.android.data.prefs.UserSettings
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val sharedIncoming = mutableStateOf<SharedIncoming?>(null)
+    private val clipboardResumeTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,6 +41,7 @@ class MainActivity : ComponentActivity() {
                     appUpdater = app.appUpdater,
                     sharedIncoming = sharedIncoming.value,
                     onConsumeShared = { sharedIncoming.value = null },
+                    clipboardResumeTick = clipboardResumeTick.intValue,
                 )
             }
         }
@@ -58,6 +61,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            clipboardResumeTick.intValue += 1
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -67,6 +77,12 @@ class MainActivity : ComponentActivity() {
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> {
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()
+                if (!text.isNullOrBlank()) {
+                    sharedIncoming.value = SharedIncoming(inspectText = text)
+                }
+            }
             Intent.ACTION_SEND -> {
                 val type = intent.type.orEmpty()
                 if (type.startsWith("text/")) {

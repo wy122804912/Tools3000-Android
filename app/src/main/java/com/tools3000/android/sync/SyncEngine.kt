@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -371,6 +372,28 @@ class SyncEngine(
         }
     }
 
+    fun selectActiveDevice(deviceId: String) {
+        scope.launch {
+            repository.settingsStore.setActiveDeviceId(deviceId)
+            closeActiveSocket()
+            triggerReconnect(manual = true)
+        }
+    }
+
+    fun handleDeviceRemoved(deviceId: String) {
+        scope.launch {
+            val preferredId = repository.settings.first().activeDeviceId
+            if (activeDevice?.deviceId == deviceId || preferredId == deviceId) {
+                repository.settingsStore.setActiveDeviceId("")
+                activeDevice = null
+                closeActiveSocket()
+                triggerReconnect(manual = true)
+            } else {
+                triggerReconnect()
+            }
+        }
+    }
+
     fun triggerReconnect(manual: Boolean = false) {
         if (manual) {
             screenInteractive = true
@@ -382,7 +405,8 @@ class SyncEngine(
             var attempt = 0
             while (!stopped && (manual || screenInteractive)) {
                 val devices = repository.getPairedDevicesSnapshot()
-                val target = devices.firstOrNull { it.protectedSecret.isNotBlank() }
+                val preferredId = repository.settings.first().activeDeviceId
+                val target = selectTargetDevice(devices, preferredId)
                 if (target == null) {
                     _connectionState.value = ConnectionState.Unpaired
                     return@launch
@@ -477,7 +501,9 @@ class SyncEngine(
                     lastSeenMs = System.currentTimeMillis(),
                 )
                 repository.upsertDevice(entity)
-                triggerReconnect()
+                repository.settingsStore.setActiveDeviceId(entity.deviceId)
+                closeActiveSocket()
+                triggerReconnect(manual = true)
                 return@withContext Result.success(entity)
             }
         }

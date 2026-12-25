@@ -63,7 +63,8 @@ object StorageManager {
             isImage = false,
         )
         val updateBytes = dirSizeBytes(File(context.cacheDir, "updates"))
-        val tempBytes = listTempDownloadFiles(context.cacheDir).sumOf { it.length().coerceAtLeast(0L) }
+        val tempBytes = (listTempDownloadFiles(context.cacheDir) + listSharedCopyTempFiles(context.cacheDir))
+            .sumOf { it.length().coerceAtLeast(0L) }
         StorageSummary(
             receivedImageCount = images.count,
             receivedImageBytes = images.bytes,
@@ -117,7 +118,7 @@ object StorageManager {
             }
         }
 
-        listTempDownloadFiles(context.cacheDir).forEach { f ->
+        (listTempDownloadFiles(context.cacheDir) + listSharedCopyTempFiles(context.cacheDir)).forEach { f ->
             val len = f.length().coerceAtLeast(0L)
             if (runCatching { f.delete() }.getOrDefault(false)) {
                 deleted += 1
@@ -132,6 +133,14 @@ object StorageManager {
         cacheDir.listFiles { f ->
             f.isFile && f.name.startsWith("dl_") && f.name.endsWith(".tmp")
         }?.toList().orEmpty()
+
+    private fun listSharedCopyTempFiles(cacheDir: File): List<File> {
+        val sharedDir = File(cacheDir, "shared")
+        if (!sharedDir.exists()) return emptyList()
+        return sharedDir.listFiles { f ->
+            f.isFile && f.name.startsWith("clip_copy_")
+        }?.toList().orEmpty()
+    }
 
     private fun dirSizeBytes(dir: File): Long {
         if (!dir.exists()) return 0L

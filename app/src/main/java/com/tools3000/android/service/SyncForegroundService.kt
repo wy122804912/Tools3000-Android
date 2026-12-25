@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -18,6 +19,7 @@ import com.tools3000.android.MainActivity
 import com.tools3000.android.Tools3000App
 import com.tools3000.android.data.AndroidClipboardHelper
 import com.tools3000.android.data.HashUtils
+import com.tools3000.android.feature.clipboard.ClipboardSmartDetector
 import com.tools3000.android.sync.ConnectionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -186,16 +188,27 @@ class SyncForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val preview = text.replace('\n', ' ').take(120)
-        val notification = NotificationCompat.Builder(this, CHANNEL_INCOMING)
+        val builder = NotificationCompat.Builder(this, CHANNEL_INCOMING)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("来自 $originName")
             .setContentText(preview)
             .setAutoCancel(true)
             .setSilent(true)
             .addAction(0, "复制", copyPending)
-            .build()
+        ClipboardSmartDetector.extractFirstHttpUrl(text)?.let { url ->
+            val openUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val openUrlPending = PendingIntent.getActivity(
+                this,
+                url.hashCode() xor 0x55AA,
+                openUrlIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(0, "打开", openUrlPending)
+        }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(INCOMING_NOTIFY_ID, notification)
+        nm.notify(INCOMING_NOTIFY_ID, builder.build())
     }
 
     private fun showIncomingFileNotification(fileName: String, originName: String) {

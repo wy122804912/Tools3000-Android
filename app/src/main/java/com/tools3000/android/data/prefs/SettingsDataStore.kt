@@ -23,6 +23,7 @@ data class UserSettings(
     val autoQueueOnSend: Boolean = true,
     val notifyOnReceive: Boolean = true,
     val mobileDeviceId: String = "",
+    val activeDeviceId: String = "",
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -35,6 +36,7 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_QUEUE = booleanPreferencesKey("auto_queue_on_send")
         val NOTIFY_ON_RECEIVE = booleanPreferencesKey("notify_on_receive")
         val MOBILE_DEVICE_ID = stringPreferencesKey("mobile_device_id")
+        val ACTIVE_DEVICE_ID = stringPreferencesKey("active_device_id")
     }
 
     val settings: Flow<UserSettings> = context.toolsDataStore.data.map { prefs ->
@@ -47,6 +49,7 @@ class SettingsDataStore(private val context: Context) {
             autoQueueOnSend = prefs[Keys.AUTO_QUEUE] ?: true,
             notifyOnReceive = prefs[Keys.NOTIFY_ON_RECEIVE] ?: true,
             mobileDeviceId = prefs[Keys.MOBILE_DEVICE_ID].orEmpty(),
+            activeDeviceId = prefs[Keys.ACTIVE_DEVICE_ID].orEmpty(),
         )
     }
 
@@ -72,6 +75,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setNotifyOnReceive(enabled: Boolean) {
         context.toolsDataStore.edit { it[Keys.NOTIFY_ON_RECEIVE] = enabled }
+    }
+
+    suspend fun setActiveDeviceId(deviceId: String) {
+        context.toolsDataStore.edit { it[Keys.ACTIVE_DEVICE_ID] = deviceId.trim() }
     }
 
     suspend fun getOrCreateMobileDeviceId(): String {

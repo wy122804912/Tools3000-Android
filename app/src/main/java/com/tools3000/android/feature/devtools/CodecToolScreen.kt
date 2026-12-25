@@ -39,7 +39,7 @@ import com.tools3000.android.theme.ToolsCard
 import com.tools3000.android.theme.ToolsPill
 import com.tools3000.android.theme.ToolsTheme
 
-private enum class CodecMode(val label: String) {
+enum class CodecMode(val label: String) {
     BASE64("Base64"),
     URL("URL"),
     JWT("JWT"),
@@ -50,11 +50,12 @@ private enum class CodecMode(val label: String) {
 @Composable
 fun CodecToolScreen(
     initialText: String,
+    initialMode: CodecMode = CodecMode.BASE64,
     onSendToPc: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val colors = ToolsTheme.colors
-    var mode by remember { mutableStateOf(CodecMode.BASE64) }
+    var mode by remember(initialText, initialMode) { mutableStateOf(initialMode) }
     var input by remember(initialText) { mutableStateOf(initialText) }
     var output by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }

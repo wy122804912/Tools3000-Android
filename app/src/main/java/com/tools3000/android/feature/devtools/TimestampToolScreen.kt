@@ -46,15 +46,33 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 
 @Composable
-fun TimestampToolScreen(onSendToPc: (String) -> Unit) {
+fun TimestampToolScreen(
+    initialText: String = "",
+    onSendToPc: (String) -> Unit,
+) {
     val context = LocalContext.current
     val colors = ToolsTheme.colors
     var running by remember { mutableStateOf(true) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var epochInput by remember { mutableStateOf((System.currentTimeMillis() / 1000L).toString()) }
+    var epochInput by remember(initialText) {
+        mutableStateOf(initialText.trim().ifBlank { (System.currentTimeMillis() / 1000L).toString() })
+    }
     var dateInput by remember { mutableStateOf(TimestampEngine.formatInstantLocal(Instant.now())) }
     var conversion by remember { mutableStateOf<TimestampConversion?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialText) {
+        val seed = initialText.trim()
+        if (seed.isNotBlank()) {
+            TimestampEngine.fromEpochInput(seed)
+                .onSuccess {
+                    conversion = it
+                    dateInput = it.localText
+                    errorMsg = null
+                }
+                .onFailure { errorMsg = it.message }
+        }
+    }
 
     LaunchedEffect(running) {
         while (running) {

@@ -1,5 +1,8 @@
 package com.tools3000.android.feature.clipboard
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -21,13 +24,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.AlertDialog
@@ -78,6 +85,9 @@ private val clipTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd 
 @Composable
 fun ClipboardScreen(
     items: List<ClipboardEntity>,
+    detectedClipboardBanner: String? = null,
+    onSendDetectedClipboard: () -> Unit = {},
+    onDismissDetectedClipboard: () -> Unit = {},
     onReadSystemClipboard: () -> Unit,
     onAddText: (String) -> Unit,
     onTogglePin: (ClipboardEntity) -> Unit,
@@ -86,6 +96,9 @@ fun ClipboardScreen(
     onDelete: (ClipboardEntity) -> Unit,
     onClearUnpinned: () -> Unit,
     onOpenQr: (String) -> Unit,
+    onOpenJson: (String) -> Unit,
+    onOpenJwt: (String) -> Unit,
+    onOpenTimestamp: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val colors = ToolsTheme.colors
@@ -182,6 +195,40 @@ fun ClipboardScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        if (!detectedClipboardBanner.isNullOrBlank()) {
+            ToolsCard(
+                borderColor = colors.accent.copy(alpha = 0.55f),
+            ) {
+                Text(
+                    text = "检测到系统剪贴板新内容",
+                    color = colors.accent,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = detectedClipboardBanner.replace('\n', ' '),
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolsPill(
+                        label = "发电脑",
+                        icon = Icons.AutoMirrored.Outlined.Send,
+                        selected = true,
+                        onClick = onSendDetectedClipboard,
+                    )
+                    ToolsPill(
+                        label = "忽略",
+                        onClick = onDismissDetectedClipboard,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         if (filtered.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Outlined.ContentPaste,
@@ -211,6 +258,9 @@ fun ClipboardScreen(
                         onEditNote = { editingNoteItem = item },
                         onSendToPc = { onSendToPc(item) },
                         onOpenQr = { onOpenQr(item.text) },
+                        onOpenJson = onOpenJson,
+                        onOpenJwt = onOpenJwt,
+                        onOpenTimestamp = onOpenTimestamp,
                         onDelete = { onDelete(item) },
                     )
                 }
@@ -294,13 +344,22 @@ private fun ClipboardItemCard(
     onEditNote: () -> Unit,
     onSendToPc: () -> Unit,
     onOpenQr: () -> Unit,
+    onOpenJson: (String) -> Unit,
+    onOpenJwt: (String) -> Unit,
+    onOpenTimestamp: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
     val colors = ToolsTheme.colors
     val timeText = remember(item.updatedAtMs) {
         Instant.ofEpochMilli(item.updatedAtMs).atZone(ZoneId.systemDefault()).format(clipTimeFmt)
     }
-    val argb = if (item.kind == "color") HashUtils.parseColorArgb(item.text) else null
+    val insight = remember(item.id, item.text) { ClipboardSmartDetector.detect(item.text) }
+    val argb = if (item.kind == "color" || insight?.type == SmartClipType.COLOR) {
+        HashUtils.parseColorArgb(item.text)
+    } else {
+        null
+    }
 
     ToolsCard(
         borderColor = if (item.pinned) colors.accent.copy(alpha = 0.55f) else colors.borderHairline,
@@ -323,7 +382,10 @@ private fun ClipboardItemCard(
                         modifier = Modifier.size(14.dp),
                     )
                 }
-                CodeBadge(text = if (item.kind == "color") "COLOR" else "TEXT")
+                CodeBadge(
+                    text = insight?.type?.badge ?: if (item.kind == "color") "COLOR" else "TEXT",
+                    color = if (insight != null) colors.accent else colors.textSecondary,
+                )
                 Text(
                     text = item.sourceDevice,
                     color = colors.textMuted,
@@ -364,6 +426,18 @@ private fun ClipboardItemCard(
             )
         }
 
+        if (insight != null && insight.summary.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            CodeBadge(
+                text = insight.summary,
+                color = if (insight.type == SmartClipType.JWT && insight.summary.startsWith("已过期")) {
+                    colors.danger
+                } else {
+                    colors.accent
+                },
+            )
+        }
+
         if (item.note.isNotBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
@@ -383,6 +457,46 @@ private fun ClipboardItemCard(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            when (insight?.type) {
+                SmartClipType.URL -> ToolsActionChip(
+                    icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                    label = "打开链接",
+                    tint = colors.accent,
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(insight.actionValue))
+                            context.startActivity(intent)
+                        }.onFailure {
+                            Toast.makeText(context, "未找到可打开此链接的应用", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                )
+                SmartClipType.JSON -> ToolsActionChip(
+                    icon = Icons.Outlined.DataObject,
+                    label = "JSON 格式化",
+                    tint = colors.accent,
+                    onClick = { onOpenJson(insight.actionValue) },
+                )
+                SmartClipType.JWT -> ToolsActionChip(
+                    icon = Icons.Outlined.Code,
+                    label = "解析 JWT",
+                    tint = colors.accent,
+                    onClick = { onOpenJwt(insight.actionValue) },
+                )
+                SmartClipType.TIMESTAMP -> ToolsActionChip(
+                    icon = Icons.Outlined.Schedule,
+                    label = "时间戳",
+                    tint = colors.accent,
+                    onClick = { onOpenTimestamp(insight.actionValue) },
+                )
+                SmartClipType.OTP -> ToolsActionChip(
+                    icon = Icons.Outlined.ContentCopy,
+                    label = "复制验证码",
+                    tint = colors.accent,
+                    onClick = { AndroidClipboardHelper.copyText(context, insight.actionValue) },
+                )
+                SmartClipType.COLOR, null -> Unit
+            }
             ToolsActionChip(
                 icon = Icons.Outlined.ContentCopy,
                 label = "复制",

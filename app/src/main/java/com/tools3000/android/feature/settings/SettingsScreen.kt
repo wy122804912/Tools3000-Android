@@ -100,6 +100,8 @@ fun SettingsScreen(
     onSetLanSyncEnabled: (Boolean) -> Unit,
     onSetNotifyOnReceive: (Boolean) -> Unit,
     onReconnect: () -> Unit,
+    activeDeviceId: String,
+    onSelectActiveDevice: (String) -> Unit,
     onAddDevice: (PairedDeviceEntity) -> Unit,
     onUpdateDeviceEndpoints: (deviceId: String, lanHost: String, vpnHost: String, port: Int) -> Unit,
     onRemoveDevice: (String) -> Unit,
@@ -174,13 +176,21 @@ fun SettingsScreen(
                         }
                     }
                 } else {
+                    val validDeviceCount = devices.count { it.protectedSecret.isNotBlank() }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         devices.forEach { dev ->
+                            val isTarget = validDeviceCount >= 2 &&
+                                dev.protectedSecret.isNotBlank() &&
+                                dev.deviceId == activeDeviceId
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(colors.secondaryBg, RoundedCornerShape(10.dp))
-                                    .border(1.dp, colors.borderHairline, RoundedCornerShape(10.dp))
+                                    .border(
+                                        1.dp,
+                                        if (isTarget) colors.accent.copy(alpha = 0.55f) else colors.borderHairline,
+                                        RoundedCornerShape(10.dp),
+                                    )
                                     .padding(12.dp),
                             ) {
                                 Row(
@@ -188,7 +198,16 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(dev.name, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(dev.name, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                                        if (isTarget) {
+                                            CodeBadge(text = "当前目标", color = colors.accent)
+                                        }
+                                    }
                                     val connectedHere = connectionState as? ConnectionState.Connected
                                     if (connectedHere != null && connectedHere.deviceId == dev.deviceId) {
                                         CodeBadge(
@@ -225,7 +244,18 @@ fun SettingsScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (validDeviceCount >= 2 && dev.protectedSecret.isNotBlank() && !isTarget) {
+                                        ToolsActionChip(
+                                            icon = Icons.Outlined.Computer,
+                                            label = "设为当前目标",
+                                            tint = colors.accent,
+                                            onClick = { onSelectActiveDevice(dev.deviceId) },
+                                        )
+                                    }
                                     ToolsActionChip(
                                         icon = Icons.Outlined.Edit,
                                         label = "编辑地址",

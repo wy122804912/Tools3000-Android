@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Image
@@ -44,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.tools3000.android.data.AndroidClipboardHelper
 import com.tools3000.android.data.HashUtils
 import com.tools3000.android.data.StorageCleanupPolicy
 import com.tools3000.android.data.StorageSummary
@@ -63,6 +66,7 @@ import com.tools3000.android.theme.ToolsActionChip
 import com.tools3000.android.theme.ToolsCard
 import com.tools3000.android.theme.ToolsPill
 import com.tools3000.android.theme.ToolsTheme
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -82,8 +86,10 @@ fun TransferScreen(
     onSendImageToOcr: (Uri) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = ToolsTheme.colors
     var pendingDeleteItem by remember { mutableStateOf<TransferEntity?>(null) }
+    var previewItem by remember { mutableStateOf<TransferEntity?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
@@ -192,45 +198,88 @@ fun TransferScreen(
                         Instant.ofEpochMilli(item.createdAtMs).atZone(ZoneId.systemDefault()).format(transferTimeFmt)
                     }
                     ToolsCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                        val badgeText = when (item.status) {
+                            "done" -> "已完成"
+                            "uploading" -> "上传中"
+                            "downloading" -> "下载中"
+                            "failed" -> "失败"
+                            else -> "待同步"
+                        }
+                        val badgeColor = when (item.status) {
+                            "done" -> colors.success
+                            "uploading", "downloading" -> colors.accent
+                            "failed" -> colors.danger
+                            else -> colors.warning
+                        }
+                        if (isImage && item.localUri.isNotBlank()) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(
-                                    imageVector = if (isImage) Icons.Outlined.Image else Icons.Outlined.AttachFile,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(18.dp),
+                                TransferImageThumbnail(
+                                    uriString = item.localUri,
+                                    onClick = { previewItem = item },
                                 )
-                                Text(
-                                    text = item.fileName,
-                                    color = colors.textPrimary,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = item.fileName,
+                                            color = colors.textPrimary,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        CodeBadge(text = badgeText, color = badgeColor)
+                                    }
+                                    Text(
+                                        text = "${if (isReceive) "来自电脑" else "发往电脑"} · ${HashUtils.formatBytes(item.sizeBytes)} · $timeText",
+                                        color = colors.textMuted,
+                                        style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (item.sha256.isNotBlank()) {
+                                        CodeBadge(text = "SHA ${item.sha256.take(6)}")
+                                    }
+                                }
                             }
-                            CodeBadge(
-                                text = when (item.status) {
-                                    "done" -> "已完成"
-                                    "uploading" -> "上传中"
-                                    "downloading" -> "下载中"
-                                    "failed" -> "失败"
-                                    else -> "待同步"
-                                },
-                                color = when (item.status) {
-                                    "done" -> colors.success
-                                    "uploading", "downloading" -> colors.accent
-                                    "failed" -> colors.danger
-                                    else -> colors.warning
-                                },
-                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isImage) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = item.fileName,
+                                        color = colors.textPrimary,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                CodeBadge(text = badgeText, color = badgeColor)
+                            }
                         }
 
                         if (progress != null || item.status == "uploading" || item.status == "downloading") {
@@ -251,20 +300,21 @@ fun TransferScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${if (isReceive) "来自电脑" else "发往电脑"} · ${HashUtils.formatBytes(item.sizeBytes)} · $timeText",
-                                color = colors.textMuted,
-                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
-                            )
-                            if (item.sha256.isNotBlank()) {
-                                CodeBadge(text = "SHA ${item.sha256.take(6)}")
+                        if (!(isImage && item.localUri.isNotBlank())) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${if (isReceive) "来自电脑" else "发往电脑"} · ${HashUtils.formatBytes(item.sizeBytes)} · $timeText",
+                                    color = colors.textMuted,
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                                )
+                                if (item.sha256.isNotBlank()) {
+                                    CodeBadge(text = "SHA ${item.sha256.take(6)}")
+                                }
                             }
                         }
 
@@ -280,6 +330,23 @@ fun TransferScreen(
                                     label = if (item.status == "failed") "重试" else "立即发送",
                                     tint = colors.accent,
                                     onClick = { onRetryUpload(item) },
+                                )
+                            }
+                            if (isImage && item.localUri.isNotBlank()) {
+                                ToolsActionChip(
+                                    icon = Icons.Outlined.ContentCopy,
+                                    label = "复制图片",
+                                    tint = colors.accent,
+                                    onClick = {
+                                        scope.launch {
+                                            AndroidClipboardHelper.copyImage(
+                                                context = context,
+                                                uriString = item.localUri,
+                                                mimeType = item.mimeType,
+                                                fileName = item.fileName,
+                                            )
+                                        }
+                                    },
                                 )
                             }
                             if (item.localUri.isNotBlank() && item.status == "done") {
@@ -339,6 +406,38 @@ fun TransferScreen(
                 }
             }
         }
+    }
+
+    previewItem?.let { item ->
+        TransferImagePreviewDialog(
+            fileName = item.fileName,
+            uriString = item.localUri,
+            onDismiss = { previewItem = null },
+            onCopyImage = {
+                scope.launch {
+                    AndroidClipboardHelper.copyImage(
+                        context = context,
+                        uriString = item.localUri,
+                        mimeType = item.mimeType,
+                        fileName = item.fileName,
+                    )
+                }
+            },
+            onShare = {
+                runCatching {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = item.mimeType
+                        putExtra(Intent.EXTRA_STREAM, Uri.parse(item.localUri))
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "分享图片"))
+                }
+            },
+            onSendToOcr = {
+                previewItem = null
+                onSendImageToOcr(Uri.parse(item.localUri))
+            },
+        )
     }
 
     pendingDeleteItem?.let { item ->
