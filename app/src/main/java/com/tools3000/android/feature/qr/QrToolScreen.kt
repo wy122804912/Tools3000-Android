@@ -62,7 +62,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,7 +99,7 @@ fun QrToolScreen(
     initialTabScan: Boolean,
     initialText: String,
     onSendToPc: (String) -> Unit,
-    onSavePairedDevice: (PairedDeviceEntity) -> Unit,
+    onPairWithQr: suspend (ParsedQrPayload.Tools3000Pair) -> Result<PairedDeviceEntity>,
     onOpenJsonWith: (String) -> Unit,
 ) {
     var scanMode by remember(initialTabScan) { mutableStateOf(initialTabScan) }
@@ -127,7 +129,7 @@ fun QrToolScreen(
         if (scanMode) {
             QrScanPane(
                 onSendToPc = onSendToPc,
-                onSavePairedDevice = onSavePairedDevice,
+                onPairWithQr = onPairWithQr,
                 onOpenJsonWith = onOpenJsonWith,
             )
         } else {
@@ -236,11 +238,13 @@ private fun QrGeneratePane(initialText: String) {
 @Composable
 private fun QrScanPane(
     onSendToPc: (String) -> Unit,
-    onSavePairedDevice: (PairedDeviceEntity) -> Unit,
+    onPairWithQr: suspend (ParsedQrPayload.Tools3000Pair) -> Result<PairedDeviceEntity>,
     onOpenJsonWith: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = ToolsTheme.colors
+    var pairing by remember { mutableStateOf(false) }
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -345,25 +349,23 @@ private fun QrScanPane(
                         Text("端口：${parsed.port}", color = colors.textSecondary, style = MonospaceCodeStyle)
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
+                            enabled = !pairing,
                             onClick = {
-                                onSavePairedDevice(
-                                    PairedDeviceEntity(
-                                        deviceId = parsed.deviceId,
-                                        name = parsed.name,
-                                        lanHost = parsed.hosts.firstOrNull().orEmpty(),
-                                        vpnHost = parsed.hosts.getOrNull(1).orEmpty(),
-                                        port = parsed.port,
-                                        pubKey = parsed.pubKey,
-                                        fingerprint = parsed.fingerprint,
-                                        lastSeenMs = System.currentTimeMillis(),
-                                    ),
-                                )
-                                Toast.makeText(context, "已保存配对设备 ${parsed.name}", Toast.LENGTH_SHORT).show()
+                                pairing = true
+                                scope.launch {
+                                    val res = onPairWithQr(parsed)
+                                    pairing = false
+                                    res.onSuccess { dev ->
+                                        Toast.makeText(context, "配对成功：${dev.name}", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "配对失败：${err.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
                             },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                         ) {
-                            Text("保存设备配置", color = colors.onAccent)
+                            Text(if (pairing) "正在配对..." else "立即配对电脑", color = colors.onAccent)
                         }
                     }
                     is ParsedQrPayload.Url -> {

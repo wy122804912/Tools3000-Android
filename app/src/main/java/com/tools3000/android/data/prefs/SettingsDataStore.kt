@@ -21,6 +21,8 @@ data class UserSettings(
     val lanSyncEnabled: Boolean = true,
     val defaultPort: Int = 18300,
     val autoQueueOnSend: Boolean = true,
+    val notifyOnReceive: Boolean = true,
+    val mobileDeviceId: String = "",
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -31,6 +33,8 @@ class SettingsDataStore(private val context: Context) {
         val LAN_SYNC_ENABLED = booleanPreferencesKey("lan_sync_enabled")
         val DEFAULT_PORT = intPreferencesKey("default_port")
         val AUTO_QUEUE = booleanPreferencesKey("auto_queue_on_send")
+        val NOTIFY_ON_RECEIVE = booleanPreferencesKey("notify_on_receive")
+        val MOBILE_DEVICE_ID = stringPreferencesKey("mobile_device_id")
     }
 
     val settings: Flow<UserSettings> = context.toolsDataStore.data.map { prefs ->
@@ -41,6 +45,8 @@ class SettingsDataStore(private val context: Context) {
             lanSyncEnabled = prefs[Keys.LAN_SYNC_ENABLED] ?: true,
             defaultPort = prefs[Keys.DEFAULT_PORT] ?: 18300,
             autoQueueOnSend = prefs[Keys.AUTO_QUEUE] ?: true,
+            notifyOnReceive = prefs[Keys.NOTIFY_ON_RECEIVE] ?: true,
+            mobileDeviceId = prefs[Keys.MOBILE_DEVICE_ID].orEmpty(),
         )
     }
 
@@ -62,5 +68,23 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setDefaultPort(port: Int) {
         context.toolsDataStore.edit { it[Keys.DEFAULT_PORT] = port.coerceIn(1024, 65535) }
+    }
+
+    suspend fun setNotifyOnReceive(enabled: Boolean) {
+        context.toolsDataStore.edit { it[Keys.NOTIFY_ON_RECEIVE] = enabled }
+    }
+
+    suspend fun getOrCreateMobileDeviceId(): String {
+        var id = ""
+        context.toolsDataStore.edit { prefs ->
+            val existing = prefs[Keys.MOBILE_DEVICE_ID].orEmpty()
+            if (existing.isNotBlank()) {
+                id = existing
+            } else {
+                id = "android-${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
+                prefs[Keys.MOBILE_DEVICE_ID] = id
+            }
+        }
+        return id
     }
 }

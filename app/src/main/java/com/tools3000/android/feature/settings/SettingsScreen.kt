@@ -1,8 +1,14 @@
 package com.tools3000.android.feature.settings
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import com.tools3000.android.BuildConfig
 import com.tools3000.android.data.db.PairedDeviceEntity
 import com.tools3000.android.data.prefs.UserSettings
+import com.tools3000.android.sync.ChannelKind
+import com.tools3000.android.sync.ConnectionState
 import com.tools3000.android.theme.AccentPreset
 import com.tools3000.android.theme.CodeBadge
 import com.tools3000.android.theme.SectionHeader
@@ -63,10 +71,14 @@ import java.util.UUID
 fun SettingsScreen(
     settings: UserSettings,
     devices: List<PairedDeviceEntity>,
+    connectionState: ConnectionState,
     outboxCount: Int,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetMaterial: (SurfaceMaterial) -> Unit,
     onSetAccent: (AccentPreset) -> Unit,
+    onSetLanSyncEnabled: (Boolean) -> Unit,
+    onSetNotifyOnReceive: (Boolean) -> Unit,
+    onReconnect: () -> Unit,
     onAddDevice: (PairedDeviceEntity) -> Unit,
     onRemoveDevice: (String) -> Unit,
     onClearOutbox: () -> Unit,
@@ -74,6 +86,11 @@ fun SettingsScreen(
 ) {
     val colors = ToolsTheme.colors
     var showAddDevice by remember { mutableStateOf(false) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onSetLanSyncEnabled(true)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -120,7 +137,17 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(dev.name, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
-                                    CodeBadge(text = "待 M2 握手")
+                                    val connectedHere = connectionState as? ConnectionState.Connected
+                                    if (connectedHere != null && connectedHere.deviceId == dev.deviceId) {
+                                        CodeBadge(
+                                            text = "${connectedHere.channel.label}在线",
+                                            color = if (connectedHere.channel == ChannelKind.LAN) colors.success else colors.accent,
+                                        )
+                                    } else if (dev.protectedSecret.isBlank()) {
+                                        CodeBadge(text = "待扫码配对", color = colors.warning)
+                                    } else {
+                                        CodeBadge(text = "离线")
+                                    }
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -168,6 +195,33 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("手动添加", color = colors.textPrimary)
                     }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                ) {
+                    ToolsPill(
+                        label = "立即重连 / 扫描",
+                        selected = true,
+                        onClick = onReconnect,
+                    )
+                    ToolsPill(
+                        label = if (settings.lanSyncEnabled) "后台同步：开" else "后台同步：关",
+                        selected = settings.lanSyncEnabled,
+                        onClick = {
+                            if (!settings.lanSyncEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onSetLanSyncEnabled(!settings.lanSyncEnabled)
+                            }
+                        },
+                    )
+                    ToolsPill(
+                        label = if (settings.notifyOnReceive) "收信通知：开" else "收信通知：关",
+                        selected = settings.notifyOnReceive,
+                        onClick = { onSetNotifyOnReceive(!settings.notifyOnReceive) },
+                    )
                 }
             }
         }

@@ -45,6 +45,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tools3000.android.data.AndroidClipboardHelper
 import com.tools3000.android.data.AppRepository
+import com.tools3000.android.feature.qr.ParsedQrPayload
+import com.tools3000.android.service.SyncForegroundService
+import com.tools3000.android.sync.ChannelKind
+import com.tools3000.android.sync.ConnectionState
+import com.tools3000.android.sync.SyncEngine
 import com.tools3000.android.feature.clipboard.ClipboardScreen
 import com.tools3000.android.feature.devtools.CodecToolScreen
 import com.tools3000.android.feature.devtools.JsonToolScreen
@@ -74,6 +79,7 @@ data class SharedIncoming(
 @Composable
 fun ToolsAppShell(
     repository: AppRepository,
+    syncEngine: SyncEngine,
     sharedIncoming: SharedIncoming?,
     onConsumeShared: () -> Unit,
 ) {
@@ -86,6 +92,7 @@ fun ToolsAppShell(
     val transfers by repository.transfers.collectAsState(initial = emptyList())
     val devices by repository.pairedDevices.collectAsState(initial = emptyList())
     val outboxCount by repository.outboxCount.collectAsState(initial = 0)
+    val connectionState by syncEngine.connectionState.collectAsState()
 
     var currentTab by remember { mutableStateOf(MainTab.CLIPBOARD) }
     var activeTool by remember { mutableStateOf<ToolRoute?>(null) }
@@ -96,13 +103,23 @@ fun ToolsAppShell(
         activeTool = null
     }
 
+    LaunchedEffect(devices.size) {
+        if (devices.any { it.protectedSecret.isNotBlank() } && settings.lanSyncEnabled) {
+            syncEngine.start()
+        }
+    }
+
     LaunchedEffect(sharedIncoming) {
         val incoming = sharedIncoming ?: return@LaunchedEffect
         if (!incoming.text.isNullOrBlank()) {
-            repository.saveClipboardText(incoming.text, sourceDevice = "系统分享", enqueueSend = true)
+            val sent = syncEngine.sendClipboardText(incoming.text, sourceDevice = "系统分享")
             currentTab = MainTab.CLIPBOARD
             activeTool = null
-            Toast.makeText(context, "已收录分享文本并加入待同步队列", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                if (sent) "已实时发送分享文本到电脑" else "已收录分享文本并加入待同步队列",
+                Toast.LENGTH_SHORT,
+            ).show()
         } else if (incoming.uris.isNotEmpty()) {
             incoming.uris.forEach { uri -> repository.queueOutgoingUri(uri) }
             currentTab = MainTab.TRANSFER
@@ -115,8 +132,12 @@ fun ToolsAppShell(
     fun sendTextToPc(text: String) {
         if (text.isBlank()) return
         scope.launch {
-            repository.saveClipboardText(text, sourceDevice = "本机", enqueueSend = true)
-            Toast.makeText(context, "已加入待同步队列（连接电脑后自动发送）", Toast.LENGTH_SHORT).show()
+            val sent = syncEngine.sendClipboardText(text, sourceDevice = "本机")
+            Toast.makeText(
+                context,
+                if (sent) "已实时发送到电脑" else "已加入待同步队列（连接电脑后自动发送）",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -135,15 +156,17 @@ fun ToolsAppShell(
         }
     }
 
-    val statusLabel = when {
-        outboxCount > 0 -> "离线队列 ($outboxCount)"
-        devices.isNotEmpty() -> devices.first().name
-        else -> "未配对"
+    val statusLabel = when (val st = connectionState) {
+        is ConnectionState.Connected -> if (outboxCount > 0) "${st.channel.label} · 队列($outboxCount)" else "${st.channel.label} · ${st.host}"
+        is ConnectionState.Connecting -> "连接中..."
+        is ConnectionState.Disconnected -> if (outboxCount > 0) "离线队列 ($outboxCount)" else "未连接"
+        ConnectionState.Unpaired -> if (outboxCount > 0) "离线队列 ($outboxCount)" else "未配对"
     }
-    val statusDotColor = when {
-        outboxCount > 0 -> colors.warning
-        devices.isNotEmpty() -> colors.accent
-        else -> colors.textMuted
+    val statusDotColor = when (val st = connectionState) {
+        is ConnectionState.Connected -> if (st.channel == ChannelKind.LAN) colors.success else colors.accent
+        is ConnectionState.Connecting -> colors.warning
+        is ConnectionState.Disconnected -> if (outboxCount > 0) colors.warning else colors.danger
+        ConnectionState.Unpaired -> colors.textMuted
     }
 
     Scaffold(
@@ -259,8 +282,12 @@ fun ToolsAppShell(
                     initialTabScan = activeTool == ToolRoute.QR_SCAN,
                     initialText = toolSeedText,
                     onSendToPc = { sendTextToPc(it) },
-                    onSavePairedDevice = { device ->
-                        scope.launch { repository.upsertDevice(device) }
+                    onPairWithQr = { pair: ParsedQrPayload.Tools3000Pair ->
+                        val res = syncEngine.pairWithQr(pair)
+                        if (res.isSuccess) {
+                            SyncForegroundService.start(context)
+                        }
+                        res
                     },
                     onOpenJsonWith = { raw ->
                         toolSeedText = raw
@@ -300,10 +327,7 @@ fun ToolsAppShell(
                             scope.launch { repository.updateNote(item, note) }
                         },
                         onSendToPc = { item ->
-                            scope.launch {
-                                repository.enqueueClipboard(item)
-                                Toast.makeText(context, "已加入待同步队列", Toast.LENGTH_SHORT).show()
-                            }
+                            sendTextToPc(item.text)
                         },
                         onDelete = { item ->
                             scope.launch { repository.deleteClipboard(item) }
@@ -344,12 +368,26 @@ fun ToolsAppShell(
                     MainTab.SETTINGS -> SettingsScreen(
                         settings = settings,
                         devices = devices,
+                        connectionState = connectionState,
                         outboxCount = outboxCount,
                         onSetThemeMode = { mode -> scope.launch { repository.settingsStore.setThemeMode(mode) } },
                         onSetMaterial = { mat -> scope.launch { repository.settingsStore.setMaterial(mat) } },
                         onSetAccent = { accent -> scope.launch { repository.settingsStore.setAccent(accent) } },
-                        onAddDevice = { dev -> scope.launch { repository.upsertDevice(dev) } },
-                        onRemoveDevice = { id -> scope.launch { repository.removeDevice(id) } },
+                        onSetLanSyncEnabled = { enabled ->
+                            scope.launch {
+                                repository.settingsStore.setLanSyncEnabled(enabled)
+                                if (enabled) SyncForegroundService.start(context) else SyncForegroundService.stop(context)
+                            }
+                        },
+                        onSetNotifyOnReceive = { enabled ->
+                            scope.launch { repository.settingsStore.setNotifyOnReceive(enabled) }
+                        },
+                        onReconnect = {
+                            SyncForegroundService.start(context)
+                            syncEngine.triggerReconnect()
+                        },
+                        onAddDevice = { dev -> scope.launch { repository.upsertDevice(dev); syncEngine.triggerReconnect() } },
+                        onRemoveDevice = { id -> scope.launch { repository.removeDevice(id); syncEngine.triggerReconnect() } },
                         onClearOutbox = { scope.launch { repository.clearOutbox() } },
                         onOpenQrScan = { activeTool = ToolRoute.QR_SCAN },
                     )

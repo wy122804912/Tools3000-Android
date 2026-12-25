@@ -18,6 +18,7 @@ sealed class ParsedQrPayload {
         val pairCode: String,
         val pubKey: String,
         val fingerprint: String,
+        val secret: String = "",
     ) : ParsedQrPayload()
 
     data class Url(override val raw: String) : ParsedQrPayload()
@@ -57,6 +58,7 @@ object QrPayloadParser {
         val name = obj["name"]?.jsonPrimitive?.content ?: "Tools3000 PC"
         val pubKey = obj["pubKey"]?.jsonPrimitive?.content.orEmpty()
         val fp = obj["fp"]?.jsonPrimitive?.content.orEmpty()
+        val secret = obj["secret"]?.jsonPrimitive?.content.orEmpty()
         val hosts = (obj["hosts"] as? JsonArray)
             ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
             ?.filter { it.isNotBlank() }
@@ -70,6 +72,7 @@ object QrPayloadParser {
             pairCode = pairCode,
             pubKey = pubKey,
             fingerprint = fp,
+            secret = secret,
         )
     }
 

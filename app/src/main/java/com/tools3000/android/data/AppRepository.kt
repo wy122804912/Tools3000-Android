@@ -108,6 +108,20 @@ class AppRepository(
         db.outboxDao().clearAll()
     }
 
+    suspend fun getOutboxSnapshot(): List<OutboxEntity> = db.outboxDao().getAllSnapshot()
+
+    suspend fun deleteOutboxById(id: Long) = db.outboxDao().deleteById(id)
+
+    suspend fun getPairedDevicesSnapshot(): List<PairedDeviceEntity> = db.pairedDeviceDao().getAllSnapshot()
+
+    suspend fun updateDeviceLanEndpoint(deviceId: String, lanHost: String, port: Int) {
+        db.pairedDeviceDao().updateLanEndpoint(deviceId, lanHost, port, System.currentTimeMillis())
+    }
+
+    suspend fun updateDeviceVpnHost(deviceId: String, vpnHost: String) {
+        db.pairedDeviceDao().updateVpnHost(deviceId, vpnHost.trim())
+    }
+
     suspend fun queueOutgoingUri(uri: Uri): TransferEntity = withContext(Dispatchers.IO) {
         val cr = context.contentResolver
         var fileName = "file_${System.currentTimeMillis()}"

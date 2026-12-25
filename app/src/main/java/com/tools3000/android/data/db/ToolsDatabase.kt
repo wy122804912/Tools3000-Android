@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         TransferEntity::class,
         PairedDeviceEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class ToolsDatabase : RoomDatabase() {
@@ -31,7 +31,7 @@ abstract class ToolsDatabase : RoomDatabase() {
                     context.applicationContext,
                     ToolsDatabase::class.java,
                     "tools3000.db",
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration().build().also { instance = it }
             }
     }
 }

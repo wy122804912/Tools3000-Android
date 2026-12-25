@@ -21,16 +21,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         handleShareIntent(intent)
 
-        val repository = (application as Tools3000App).repository
+        val app = application as Tools3000App
         setContent {
-            val settings by repository.settings.collectAsState(initial = UserSettings())
+            val settings by app.repository.settings.collectAsState(initial = UserSettings())
             Tools3000Theme(
                 themeMode = settings.themeMode,
                 material = settings.material,
                 accentPreset = settings.accentPreset,
             ) {
                 ToolsAppShell(
-                    repository = repository,
+                    repository = app.repository,
+                    syncEngine = app.syncEngine,
                     sharedIncoming = sharedIncoming.value,
                     onConsumeShared = { sharedIncoming.value = null },
                 )

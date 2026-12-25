@@ -37,6 +37,9 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox ORDER BY createdAtMs ASC")
     fun observeAll(): Flow<List<OutboxEntity>>
 
+    @Query("SELECT * FROM outbox ORDER BY createdAtMs ASC")
+    suspend fun getAllSnapshot(): List<OutboxEntity>
+
     @Query("SELECT COUNT(*) FROM outbox")
     fun observeCount(): Flow<Int>
 
@@ -69,6 +72,15 @@ interface TransferDao {
 interface PairedDeviceDao {
     @Query("SELECT * FROM paired_devices ORDER BY lastSeenMs DESC")
     fun observeAll(): Flow<List<PairedDeviceEntity>>
+
+    @Query("SELECT * FROM paired_devices ORDER BY lastSeenMs DESC")
+    suspend fun getAllSnapshot(): List<PairedDeviceEntity>
+
+    @Query("UPDATE paired_devices SET lanHost = :lanHost, port = :port, lastSeenMs = :now WHERE deviceId = :deviceId")
+    suspend fun updateLanEndpoint(deviceId: String, lanHost: String, port: Int, now: Long)
+
+    @Query("UPDATE paired_devices SET vpnHost = :vpnHost WHERE deviceId = :deviceId")
+    suspend fun updateVpnHost(deviceId: String, vpnHost: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(device: PairedDeviceEntity)

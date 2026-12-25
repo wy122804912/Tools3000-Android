@@ -52,5 +52,6 @@ data class PairedDeviceEntity(
     val port: Int = 18300,
     val pubKey: String = "",
     val fingerprint: String = "",
+    val protectedSecret: String = "",
     val lastSeenMs: Long = 0L,
 )
