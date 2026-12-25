@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -151,7 +152,8 @@ fun ToolsAppShell(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.windowBg),
+                    .background(colors.windowBg)
+                    .statusBarsPadding(),
             ) {
                 Row(
                     modifier = Modifier
@@ -194,7 +196,11 @@ fun ToolsAppShell(
         },
         bottomBar = {
             if (activeTool == null) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.secondaryBg),
+                ) {
                     HorizontalDivider(thickness = 1.dp, color = colors.borderHairline)
                     NavigationBar(
                         containerColor = colors.secondaryBg,
