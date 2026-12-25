@@ -40,7 +40,7 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox ORDER BY createdAtMs ASC")
     suspend fun getAllSnapshot(): List<OutboxEntity>
 
-    @Query("SELECT COUNT(*) FROM outbox")
+    @Query("SELECT COUNT(*) FROM outbox WHERE type = 'clipboard.upsert'")
     fun observeCount(): Flow<Int>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

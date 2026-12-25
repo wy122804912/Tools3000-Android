@@ -57,8 +57,14 @@ class SyncEngine(
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    // WebSocket 专用客户端：必须 readTimeout=0，避免空闲期间被 OkHttp 主动超时断开
+    private val wsClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     val echoGuard = EchoGuard(3000L)
@@ -202,8 +208,8 @@ class SyncEngine(
             }
             if (ok) {
                 val protectedSecret = KeystoreCipher.encryptToString(secretBytes)
-                val lanHost = candidates.firstOrNull { it.startsWith("192.168.") } ?: host
-                val vpnHost = candidates.firstOrNull { !it.startsWith("192.168.") && it != lanHost }.orEmpty()
+                val lanHost = if (host.startsWith("192.168.")) host else (candidates.firstOrNull { it.startsWith("192.168.") } ?: host)
+                val vpnHost = candidates.firstOrNull { it.startsWith("10.") && it != lanHost }.orEmpty()
                 val entity = PairedDeviceEntity(
                     deviceId = pair.deviceId,
                     name = pair.name,
@@ -251,6 +257,7 @@ class SyncEngine(
             }.toString()
             val env = LanCrypto.encryptEnvelope(plain, key)
             if (ws.send(env)) {
+                scope.launch { flushOutbox(ws, key, mobileId) }
                 return true
             }
         }
@@ -279,7 +286,7 @@ class SyncEngine(
         activeSessionKey = sessionKey
         activeEndpoint = endpoint
 
-        activeWs = httpClient.newWebSocket(
+        activeWs = wsClient.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
