@@ -405,6 +405,12 @@ fun ToolsAppShell(
                             syncEngine.triggerReconnect(manual = true)
                         },
                         onAddDevice = { dev -> scope.launch { repository.upsertDevice(dev); syncEngine.triggerReconnect() } },
+                        onUpdateDeviceEndpoints = { id, lanHost, vpnHost, port ->
+                            scope.launch {
+                                repository.updateDeviceEndpoints(id, lanHost, vpnHost, port)
+                                syncEngine.triggerReconnect(manual = true)
+                            }
+                        },
                         onRemoveDevice = { id -> scope.launch { repository.removeDevice(id); syncEngine.triggerReconnect() } },
                         onClearOutbox = { scope.launch { repository.clearOutbox() } },
                         onOpenQrScan = { activeTool = ToolRoute.QR_SCAN },

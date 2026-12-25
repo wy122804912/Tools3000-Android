@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
@@ -97,6 +98,7 @@ fun SettingsScreen(
     onSetNotifyOnReceive: (Boolean) -> Unit,
     onReconnect: () -> Unit,
     onAddDevice: (PairedDeviceEntity) -> Unit,
+    onUpdateDeviceEndpoints: (deviceId: String, lanHost: String, vpnHost: String, port: Int) -> Unit,
     onRemoveDevice: (String) -> Unit,
     onClearOutbox: () -> Unit,
     onOpenQrScan: () -> Unit,
@@ -109,6 +111,7 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = ToolsTheme.colors
     var showAddDevice by remember { mutableStateOf(false) }
+    var editingDevice by remember { mutableStateOf<PairedDeviceEntity?>(null) }
     val powerManager = remember(context) {
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     }
@@ -189,24 +192,42 @@ fun SettingsScreen(
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "局域网：${dev.lanHost.ifBlank { "未配置" }}:${dev.port}",
+                                    text = if (dev.lanHost.isBlank()) {
+                                        "局域网：未配置"
+                                    } else if (dev.lanHost.contains(':')) {
+                                        "局域网：${dev.lanHost}"
+                                    } else {
+                                        "局域网：${dev.lanHost}:${dev.port}"
+                                    },
                                     color = colors.textSecondary,
                                     style = TabularNumberStyle,
                                 )
                                 if (dev.vpnHost.isNotBlank()) {
                                     Text(
-                                        text = "OpenVPN：${dev.vpnHost}:${dev.port}",
+                                        text = if (dev.vpnHost.contains(':')) {
+                                            "OpenVPN：${dev.vpnHost}"
+                                        } else {
+                                            "OpenVPN：${dev.vpnHost}:${dev.port}"
+                                        },
                                         color = colors.textSecondary,
                                         style = TabularNumberStyle,
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                ToolsActionChip(
-                                    icon = Icons.Outlined.DeleteOutline,
-                                    label = "移除设备",
-                                    tint = colors.danger,
-                                    onClick = { onRemoveDevice(dev.deviceId) },
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ToolsActionChip(
+                                        icon = Icons.Outlined.Edit,
+                                        label = "编辑地址",
+                                        tint = colors.accent,
+                                        onClick = { editingDevice = dev },
+                                    )
+                                    ToolsActionChip(
+                                        icon = Icons.Outlined.DeleteOutline,
+                                        label = "移除设备",
+                                        tint = colors.danger,
+                                        onClick = { onRemoveDevice(dev.deviceId) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -613,6 +634,60 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddDevice = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    editingDevice?.let { dev ->
+        var lanHost by remember(dev.deviceId) { mutableStateOf(dev.lanHost) }
+        var vpnHost by remember(dev.deviceId) { mutableStateOf(dev.vpnHost) }
+        var portText by remember(dev.deviceId) { mutableStateOf(dev.port.toString()) }
+        AlertDialog(
+            onDismissRequest = { editingDevice = null },
+            containerColor = colors.cardBg,
+            title = { Text("编辑连接地址 · ${dev.name}", color = colors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = lanHost,
+                        onValueChange = { lanHost = it },
+                        label = { Text("局域网 IP（如 192.168.3.2）") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = vpnHost,
+                        onValueChange = { vpnHost = it },
+                        label = { Text("OpenVPN / 转发地址（如 10.10.0.52）") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { portText = it },
+                        label = { Text("默认端口") },
+                        singleLine = true,
+                    )
+                    Text(
+                        text = "仅更新连接地址并保留已有配对密钥，保存后将立即重连；也支持直接填写 IP:端口。",
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val port = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: dev.port
+                        onUpdateDeviceEndpoints(dev.deviceId, lanHost.trim(), vpnHost.trim(), port)
+                        editingDevice = null
+                    },
+                ) {
+                    Text("保存", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingDevice = null }) {
                     Text("取消", color = colors.textSecondary)
                 }
             },

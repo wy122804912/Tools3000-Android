@@ -122,6 +122,15 @@ class AppRepository(
         db.pairedDeviceDao().updateVpnHost(deviceId, vpnHost.trim())
     }
 
+    suspend fun updateDeviceEndpoints(deviceId: String, lanHost: String, vpnHost: String, port: Int) {
+        db.pairedDeviceDao().updateEndpoints(
+            deviceId = deviceId,
+            lanHost = lanHost.trim(),
+            vpnHost = vpnHost.trim(),
+            port = port.coerceIn(1024, 65535),
+        )
+    }
+
     suspend fun queueOutgoingUri(uri: Uri): TransferEntity = withContext(Dispatchers.IO) {
         val cr = context.contentResolver
         var fileName = "file_${System.currentTimeMillis()}"

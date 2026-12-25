@@ -36,12 +36,12 @@ object EndpointResolver {
             }
         }
         // 2. 上次保存的局域网地址
-        if (device.lanHost.isNotBlank()) {
-            add(device.lanHost, device.port, ChannelKind.LAN)
+        parseHostAndPort(device.lanHost, device.port)?.let { (host, port) ->
+            add(host, port, ChannelKind.LAN)
         }
-        // 3. OpenVPN 固定地址
-        if (device.vpnHost.isNotBlank()) {
-            add(device.vpnHost, device.port, ChannelKind.VPN)
+        // 3. OpenVPN / 端口转发地址（支持 IP 或 IP:端口）
+        parseHostAndPort(device.vpnHost, device.port)?.let { (host, port) ->
+            add(host, port, ChannelKind.VPN)
         }
 
         for (ep in candidates) {
@@ -51,6 +51,27 @@ object EndpointResolver {
             }
         }
         null
+    }
+
+    fun parseHostAndPort(raw: String, defaultPort: Int): Pair<String, Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val withoutScheme = trimmed
+            .replace(Regex("^(?i)(https?|wss?)://"), "")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim()
+        if (withoutScheme.isEmpty()) return null
+        val colonCount = withoutScheme.count { it == ':' }
+        if (colonCount == 1) {
+            val host = withoutScheme.substringBefore(':').trim()
+            val portStr = withoutScheme.substringAfter(':').trim()
+            if (host.isEmpty()) return null
+            val parsedPort = portStr.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
+            return host to parsedPort
+        }
+        return withoutScheme to defaultPort
     }
 
     fun probeHealth(host: String, port: Int, expectedDeviceId: String?, timeoutMs: Long): Boolean {

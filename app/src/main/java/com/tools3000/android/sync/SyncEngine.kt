@@ -459,7 +459,13 @@ class SyncEngine(
             if (ok) {
                 val protectedSecret = KeystoreCipher.encryptToString(secretBytes)
                 val lanHost = if (host.startsWith("192.168.")) host else (candidates.firstOrNull { it.startsWith("192.168.") } ?: host)
-                val vpnHost = candidates.firstOrNull { it.startsWith("10.") && it != lanHost }.orEmpty()
+                val existingVpnHost = repository.getPairedDevicesSnapshot()
+                    .firstOrNull { it.deviceId == pair.deviceId }
+                    ?.vpnHost
+                    .orEmpty()
+                val vpnHost = candidates.firstOrNull { it.startsWith("10.") && it != lanHost }
+                    .orEmpty()
+                    .ifBlank { existingVpnHost }
                 val entity = PairedDeviceEntity(
                     deviceId = pair.deviceId,
                     name = pair.name,

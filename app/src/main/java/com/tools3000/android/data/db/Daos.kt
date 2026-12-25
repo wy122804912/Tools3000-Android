@@ -91,6 +91,9 @@ interface PairedDeviceDao {
     @Query("UPDATE paired_devices SET vpnHost = :vpnHost WHERE deviceId = :deviceId")
     suspend fun updateVpnHost(deviceId: String, vpnHost: String)
 
+    @Query("UPDATE paired_devices SET lanHost = :lanHost, vpnHost = :vpnHost, port = :port WHERE deviceId = :deviceId")
+    suspend fun updateEndpoints(deviceId: String, lanHost: String, vpnHost: String, port: Int)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(device: PairedDeviceEntity)
 
