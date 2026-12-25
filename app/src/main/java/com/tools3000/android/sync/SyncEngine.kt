@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import com.tools3000.android.data.AppRepository
 import com.tools3000.android.data.HashUtils
@@ -69,6 +70,59 @@ data class IncomingFileEvent(
     val localUri: String,
 )
 
+internal data class HeartbeatEvalResult(
+    val missedHeartbeats: Int,
+    val shouldReconnect: Boolean,
+)
+
+internal object HeartbeatPolicy {
+    const val PING_INTERVAL_MS = 30_000L
+    const val MIN_PING_GAP_MS = 25_000L
+    const val PING_TIMEOUT_MS = 12_000L
+    const val MAX_MISSED_HEARTBEATS = 2
+    const val PROBE_IDLE_THRESHOLD_MS = 5_000L
+    const val PROBE_TIMEOUT_MS = 4_500L
+    const val MAX_AUTO_RECONNECT_ATTEMPTS = 6
+    private val RECONNECT_BACKOFF_MS = longArrayOf(1_500L, 3_000L, 5_000L, 8_000L, 10_000L, 15_000L)
+
+    fun evaluateMissedHeartbeat(
+        nowMs: Long,
+        lastPingSentMs: Long,
+        lastActivityMs: Long,
+        currentMissed: Int,
+        timeoutMs: Long = PING_TIMEOUT_MS,
+        maxMissed: Int = MAX_MISSED_HEARTBEATS,
+    ): HeartbeatEvalResult {
+        val awaitingPong = lastPingSentMs > 0L && lastPingSentMs > lastActivityMs && (nowMs - lastPingSentMs) >= timeoutMs
+        val nextMissed = if (awaitingPong) currentMissed + 1 else currentMissed
+        return HeartbeatEvalResult(
+            missedHeartbeats = nextMissed,
+            shouldReconnect = nextMissed >= maxMissed,
+        )
+    }
+
+    fun shouldSendPingNow(
+        nowMs: Long,
+        lastPingSentMs: Long,
+        minGapMs: Long = MIN_PING_GAP_MS,
+    ): Boolean = lastPingSentMs == 0L || (nowMs - lastPingSentMs) >= minGapMs
+
+    fun isProbeTimedOut(
+        probeSentAtMs: Long,
+        lastActivityMs: Long,
+    ): Boolean = lastActivityMs < probeSentAtMs
+
+    fun shouldAutoReconnect(
+        stopped: Boolean,
+        screenInteractive: Boolean,
+    ): Boolean = !stopped && screenInteractive
+
+    fun nextReconnectDelayMs(attempt: Int): Long? {
+        if (attempt < 1 || attempt > MAX_AUTO_RECONNECT_ATTEMPTS) return null
+        return RECONNECT_BACKOFF_MS[attempt - 1]
+    }
+}
+
 class SyncEngine(
     private val context: Context,
     private val repository: AppRepository,
@@ -80,11 +134,11 @@ class SyncEngine(
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    // WebSocket 专用客户端：必须 readTimeout=0，避免空闲期间被 OkHttp 主动超时断开
+    // WebSocket 专用客户端：禁用 readTimeout 与 OkHttp 短周期 Ping，改由可控应用层心跳保活
     private val wsClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(0, TimeUnit.MILLISECONDS)
         .build()
 
     // 流式文件传输客户端：禁用写入超时，支持大文件 64KB 分块传输
@@ -120,21 +174,50 @@ class SyncEngine(
     @Volatile
     private var activeEndpoint: ResolvedEndpoint? = null
 
+    @Volatile
+    private var stopped = true
+
+    @Volatile
+    private var screenInteractive = true
+
+    @Volatile
+    private var lastActivityMs = 0L
+
+    @Volatile
+    private var lastPingSentMs = 0L
+
+    @Volatile
+    private var missedHeartbeats = 0
+
     private var reconnectJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var probeCheckJob: Job? = null
     private var networkRegistered = false
     private val pendingAckOutbox = ConcurrentHashMap<String, Long>()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            triggerReconnect()
+            if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) {
+                probeOrReconnect()
+            }
         }
 
         override fun onLost(network: Network) {
-            triggerReconnect()
+            if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) {
+                probeOrReconnect()
+            }
         }
     }
 
+    private fun isDeviceInteractive(): Boolean =
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isInteractive ?: true
+        }.getOrDefault(true)
+
     fun start() {
+        stopped = false
+        screenInteractive = isDeviceInteractive()
         if (!networkRegistered) {
             runCatching {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -145,10 +228,13 @@ class SyncEngine(
                 networkRegistered = true
             }
         }
-        triggerReconnect()
+        if (screenInteractive) {
+            ensureConnected()
+        }
     }
 
     fun stop() {
+        stopped = true
         if (networkRegistered) {
             runCatching {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -156,15 +242,145 @@ class SyncEngine(
             }
             networkRegistered = false
         }
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        probeCheckJob?.cancel()
+        probeCheckJob = null
         reconnectJob?.cancel()
+        reconnectJob = null
         closeActiveSocket()
     }
 
-    fun triggerReconnect() {
+    fun onScreenOff() {
+        screenInteractive = false
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        probeCheckJob?.cancel()
+        probeCheckJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+    }
+
+    fun onScreenOn() {
+        screenInteractive = true
+        if (stopped) return
+        val ws = activeWs
+        if (ws != null && _connectionState.value is ConnectionState.Connected && heartbeatJob?.isActive != true) {
+            startHeartbeatLoop(ws)
+        }
+        probeOrReconnect()
+    }
+
+    fun ensureConnected() {
+        if (!HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) return
+        if (activeWs != null && _connectionState.value is ConnectionState.Connected) return
+        if (activeWs != null) return
+        if (reconnectJob?.isActive == true) return
+        triggerReconnect()
+    }
+
+    fun onHeartbeatTick() {
+        if (!HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) return
+        val ws = activeWs
+        val key = activeSessionKey
+        if (ws == null || key == null || _connectionState.value !is ConnectionState.Connected) {
+            ensureConnected()
+            return
+        }
+        val now = System.currentTimeMillis()
+        val eval = HeartbeatPolicy.evaluateMissedHeartbeat(
+            nowMs = now,
+            lastPingSentMs = lastPingSentMs,
+            lastActivityMs = lastActivityMs,
+            currentMissed = missedHeartbeats,
+        )
+        missedHeartbeats = eval.missedHeartbeats
+        if (eval.shouldReconnect) {
+            forceReconnectNow()
+            return
+        }
+        if (!sendAppPing(ws, key, now)) {
+            forceReconnectNow()
+            return
+        }
+        lastPingSentMs = now
+    }
+
+    fun probeOrReconnect() {
+        if (stopped) return
+        val ws = activeWs
+        val key = activeSessionKey
+        if (ws == null || key == null || _connectionState.value !is ConnectionState.Connected) {
+            triggerReconnect()
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastActivityMs < HeartbeatPolicy.PROBE_IDLE_THRESHOLD_MS) {
+            return
+        }
+        if (!sendAppPing(ws, key, now)) {
+            forceReconnectNow()
+            return
+        }
+        lastPingSentMs = now
+        val probeSentAt = now
+        probeCheckJob?.cancel()
+        probeCheckJob = scope.launch {
+            delay(HeartbeatPolicy.PROBE_TIMEOUT_MS)
+            if (stopped) return@launch
+            if (activeWs === ws && HeartbeatPolicy.isProbeTimedOut(probeSentAt, lastActivityMs)) {
+                forceReconnectNow()
+            }
+        }
+    }
+
+    private fun startHeartbeatLoop(webSocket: WebSocket) {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive) && activeWs === webSocket) {
+                delay(HeartbeatPolicy.PING_INTERVAL_MS)
+                if (!HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive) || activeWs !== webSocket) break
+                if (HeartbeatPolicy.shouldSendPingNow(System.currentTimeMillis(), lastPingSentMs)) {
+                    onHeartbeatTick()
+                }
+            }
+        }
+    }
+
+    private fun sendAppPing(ws: WebSocket, sessionKey: ByteArray, nowMs: Long): Boolean {
+        val plain = buildJsonObject {
+            put("type", "ping")
+            put("ts", nowMs)
+        }.toString()
+        val env = LanCrypto.encryptEnvelope(plain, sessionKey)
+        return ws.send(env)
+    }
+
+    private fun forceReconnectNow() {
+        val devName = activeDevice?.name
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        probeCheckJob?.cancel()
+        probeCheckJob = null
+        closeActiveSocket()
+        if (!devName.isNullOrBlank()) {
+            _connectionState.value = ConnectionState.Disconnected(devName)
+        }
+        if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) {
+            triggerReconnect()
+        }
+    }
+
+    fun triggerReconnect(manual: Boolean = false) {
+        if (manual) {
+            screenInteractive = true
+        }
+        if (stopped) return
+        if (!manual && !HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             var attempt = 0
-            while (true) {
+            while (!stopped && (manual || screenInteractive)) {
                 val devices = repository.getPairedDevicesSnapshot()
                 val target = devices.firstOrNull { it.protectedSecret.isNotBlank() }
                 if (target == null) {
@@ -190,8 +406,9 @@ class SyncEngine(
                 }
 
                 _connectionState.value = ConnectionState.Disconnected(target.name)
-                attempt = (attempt + 1).coerceAtMost(5)
-                delay((1500L * attempt).coerceAtMost(10_000L))
+                attempt += 1
+                val waitMs = HeartbeatPolicy.nextReconnectDelayMs(attempt) ?: return@launch
+                delay(waitMs)
             }
         }
     }
@@ -323,6 +540,11 @@ class SyncEngine(
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (activeWs !== webSocket) return
+                    val now = System.currentTimeMillis()
+                    lastActivityMs = now
+                    lastPingSentMs = 0L
+                    missedHeartbeats = 0
                     _connectionState.value = ConnectionState.Connected(
                         deviceId = device.deviceId,
                         deviceName = device.name,
@@ -330,6 +552,9 @@ class SyncEngine(
                         port = endpoint.port,
                         channel = endpoint.channel,
                     )
+                    if (screenInteractive) {
+                        startHeartbeatLoop(webSocket)
+                    }
                     scope.launch {
                         pullDelta(endpoint, sessionKey, mobileId, device.name)
                         flushOutbox(webSocket, sessionKey, mobileId)
@@ -340,7 +565,10 @@ class SyncEngine(
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val plain = LanCrypto.decryptEnvelope(text, sessionKey).getOrNull() ?: return
                     val obj = runCatching { json.parseToJsonElement(plain) as? JsonObject }.getOrNull() ?: return
+                    lastActivityMs = System.currentTimeMillis()
+                    missedHeartbeats = 0
                     when (obj["type"]?.jsonPrimitive?.content) {
+                        "pong" -> Unit
                         "ack" -> {
                             val msgId = obj["msgId"]?.jsonPrimitive?.content.orEmpty()
                             val outboxId = pendingAckOutbox.remove(msgId)
@@ -388,19 +616,41 @@ class SyncEngine(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (activeWs === webSocket) {
+                        heartbeatJob?.cancel()
+                        heartbeatJob = null
+                        probeCheckJob?.cancel()
+                        probeCheckJob = null
                         activeWs = null
+                        activeEndpoint = null
                         _connectionState.value = ConnectionState.Disconnected(device.name)
-                        scope.launch {
-                            delay(2500L)
-                            triggerReconnect()
+                        if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) {
+                            scope.launch {
+                                delay(2500L)
+                                if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive) && activeWs == null) {
+                                    triggerReconnect()
+                                }
+                            }
                         }
                     }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (activeWs === webSocket) {
+                        heartbeatJob?.cancel()
+                        heartbeatJob = null
+                        probeCheckJob?.cancel()
+                        probeCheckJob = null
                         activeWs = null
+                        activeEndpoint = null
                         _connectionState.value = ConnectionState.Disconnected(device.name)
+                        if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive)) {
+                            scope.launch {
+                                delay(2500L)
+                                if (HeartbeatPolicy.shouldAutoReconnect(stopped, screenInteractive) && activeWs == null) {
+                                    triggerReconnect()
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -665,6 +915,12 @@ class SyncEngine(
     }
 
     private fun closeActiveSocket() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        probeCheckJob?.cancel()
+        probeCheckJob = null
+        lastPingSentMs = 0L
+        missedHeartbeats = 0
         val old = activeWs
         activeWs = null
         activeEndpoint = null

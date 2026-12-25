@@ -1,9 +1,12 @@
 package com.tools3000.android.feature.settings
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -44,10 +47,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,8 +106,24 @@ fun SettingsScreen(
     onInstallUpdate: (File) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = ToolsTheme.colors
     var showAddDevice by remember { mutableStateOf(false) }
+    val powerManager = remember(context) {
+        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    var ignoringBatteryOpt by remember {
+        mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true)
+    }
+    DisposableEffect(lifecycleOwner, powerManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ignoringBatteryOpt = powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
@@ -236,6 +259,31 @@ fun SettingsScreen(
                         label = if (settings.notifyOnReceive) "收信通知：开" else "收信通知：关",
                         selected = settings.notifyOnReceive,
                         onClick = { onSetNotifyOnReceive(!settings.notifyOnReceive) },
+                    )
+                    ToolsPill(
+                        label = if (ignoringBatteryOpt) "后台保活：已放行" else "电池白名单：未放行",
+                        selected = ignoringBatteryOpt,
+                        accentColor = if (ignoringBatteryOpt) colors.success else colors.warning,
+                        onClick = {
+                            val reqIntent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}"),
+                            )
+                            val opened = runCatching { context.startActivity(reqIntent) }.isSuccess
+                            if (!opened) {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                        },
+                    )
+                }
+                if (!ignoringBatteryOpt) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "默认采用零功耗省电模式：息屏不主动唤醒，亮屏或切回应用时自动秒连并补齐剪贴板；如需防后台被杀可放行电池优化。",
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }

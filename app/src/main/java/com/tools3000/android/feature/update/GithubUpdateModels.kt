@@ -7,6 +7,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 
 data class GithubReleaseInfo(
     val tagName: String,
@@ -119,6 +121,67 @@ object GithubReleaseParser {
             apkDownloadUrl = apkUrl,
             apkSizeBytes = apkSize,
             expectedSha256 = expectedSha256,
+            sha256SumsUrl = sumsUrl,
+        )
+    }
+
+    fun parseWebLatestTag(jsonText: String, finalUrl: String): String? {
+        val fromJson = runCatching {
+            val root = json.parseToJsonElement(jsonText) as? JsonObject
+            root?.get("tag_name")?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+        if (fromJson != null) return fromJson
+
+        val match = Regex("/releases/tag/([^/?#]+)").find(finalUrl) ?: return null
+        return runCatching {
+            URLDecoder.decode(match.groupValues[1], StandardCharsets.UTF_8.name())
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    fun parseExpandedAssets(
+        html: String,
+        tagName: String,
+        repoFullName: String,
+    ): Result<GithubReleaseInfo> = runCatching {
+        val pattern = Regex(
+            """href="(/""" + Regex.escape(repoFullName) + """/releases/download/[^"]+)"""",
+            RegexOption.IGNORE_CASE,
+        )
+        val urls = pattern.findAll(html)
+            .map { "https://github.com" + it.groupValues[1] }
+            .distinct()
+            .toList()
+
+        fun fileNameOf(url: String): String {
+            val raw = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+            return runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
+        }
+
+        val apkAssets = urls.filter { fileNameOf(it).endsWith(".apk", ignoreCase = true) }
+        require(apkAssets.isNotEmpty()) { "该 Release 未附带 APK 安装包" }
+
+        val chosenUrl = apkAssets.firstOrNull { url ->
+            val n = fileNameOf(url).lowercase()
+            n.contains("release") || n.contains("universal") || n.contains("arm64")
+        } ?: apkAssets.first()
+        require(isTrustedDownloadUrl(chosenUrl)) { "下载地址不在可信 GitHub 域名白名单内" }
+
+        val sumsUrl = urls.firstOrNull { url ->
+            fileNameOf(url).equals("SHA256SUMS.txt", ignoreCase = true)
+        }?.takeIf { isTrustedDownloadUrl(it) }
+
+        GithubReleaseInfo(
+            tagName = tagName,
+            name = tagName,
+            body = "",
+            htmlUrl = "https://github.com/$repoFullName/releases/tag/$tagName",
+            publishedAt = "",
+            apkName = fileNameOf(chosenUrl),
+            apkDownloadUrl = chosenUrl,
+            apkSizeBytes = 0L,
+            expectedSha256 = null,
             sha256SumsUrl = sumsUrl,
         )
     }

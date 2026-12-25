@@ -21,6 +21,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -59,6 +61,7 @@ class AppUpdater(private val appContext: Context) {
                 httpClient.newCall(req).execute().use { resp ->
                     when (resp.code) {
                         404 -> UpdateUiState.NoRelease
+                        403, 429 -> checkViaGitHubWeb(currentVersion)
                         in 200..299 -> {
                             val body = resp.body?.string().orEmpty()
                             val info = GithubReleaseParser.parse(body).getOrElse { err ->
@@ -235,6 +238,71 @@ class AppUpdater(private val appContext: Context) {
         }
     }
 
+    private fun checkViaGitHubWeb(currentVersion: String): UpdateUiState {
+        val latestReq = Request.Builder()
+            .url(WEB_LATEST_RELEASE_URL)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Tools3000-Android/$currentVersion")
+            .get()
+            .build()
+
+        val tagName = runCatching {
+            httpClient.newCall(latestReq).execute().use { resp ->
+                if (resp.code == 404) return UpdateUiState.NoRelease
+                if (!resp.isSuccessful) {
+                    return UpdateUiState.Error(
+                        message = "GitHub API 已限流 (403)，备用检测返回 HTTP ${resp.code}",
+                        fallbackUrl = RELEASES_PAGE_URL,
+                    )
+                }
+                val body = resp.body?.string().orEmpty()
+                GithubReleaseParser.parseWebLatestTag(body, resp.request.url.toString())
+            }
+        }.getOrElse { err ->
+            return UpdateUiState.Error(
+                message = "GitHub API 已限流 (403)，备用检测失败：${err.message ?: "网络异常"}",
+                fallbackUrl = RELEASES_PAGE_URL,
+            )
+        } ?: return UpdateUiState.NoRelease
+
+        if (!VersionComparator.isNewer(tagName, currentVersion)) {
+            return UpdateUiState.UpToDate
+        }
+
+        val encodedTag = URLEncoder.encode(tagName, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val assetsReq = Request.Builder()
+            .url("$WEB_EXPANDED_ASSETS_PREFIX$encodedTag")
+            .header("Accept", "text/html")
+            .header("User-Agent", "Tools3000-Android/$currentVersion")
+            .get()
+            .build()
+
+        return runCatching {
+            httpClient.newCall(assetsReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use UpdateUiState.Error(
+                        message = "GitHub API 已限流 (403)，解析资产列表返回 HTTP ${resp.code}",
+                        fallbackUrl = RELEASES_PAGE_URL,
+                    )
+                }
+                val html = resp.body?.string().orEmpty()
+                val info = GithubReleaseParser.parseExpandedAssets(html, tagName, REPO_FULL_NAME)
+                    .getOrElse { err ->
+                        return@use UpdateUiState.Error(
+                            message = err.message ?: "解析版本资产失败",
+                            fallbackUrl = RELEASES_PAGE_URL,
+                        )
+                    }
+                UpdateUiState.Available(info)
+            }
+        }.getOrElse { err ->
+            UpdateUiState.Error(
+                message = "GitHub API 已限流 (403)，读取安装包列表失败：${err.message ?: "网络异常"}",
+                fallbackUrl = RELEASES_PAGE_URL,
+            )
+        }
+    }
+
     private fun fetchExpectedSha256(info: GithubReleaseInfo): String? {
         val url = info.sha256SumsUrl ?: return null
         if (!GithubReleaseParser.isTrustedDownloadUrl(url)) return null
@@ -253,6 +321,8 @@ class AppUpdater(private val appContext: Context) {
         const val REPO_NAME = "Tools3000-Android"
         const val REPO_FULL_NAME = "$REPO_OWNER/$REPO_NAME"
         const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_FULL_NAME/releases/latest"
+        const val WEB_LATEST_RELEASE_URL = "https://github.com/$REPO_FULL_NAME/releases/latest"
+        const val WEB_EXPANDED_ASSETS_PREFIX = "https://github.com/$REPO_FULL_NAME/releases/expanded_assets/"
         const val RELEASES_PAGE_URL = "https://github.com/$REPO_FULL_NAME/releases"
     }
 }

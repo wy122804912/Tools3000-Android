@@ -64,6 +64,7 @@ import com.tools3000.android.feature.settings.SettingsScreen
 import com.tools3000.android.feature.transfer.TransferScreen
 import com.tools3000.android.theme.StatusCapsule
 import com.tools3000.android.theme.ToolsTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class MainTab(val label: String, val icon: ImageVector) {
@@ -108,9 +109,14 @@ fun ToolsAppShell(
         activeTool = null
     }
 
-    LaunchedEffect(devices.size) {
-        if (devices.any { it.protectedSecret.isNotBlank() } && settings.lanSyncEnabled) {
-            syncEngine.start()
+    val hasPairedDevice = devices.any { it.protectedSecret.isNotBlank() }
+    LaunchedEffect(hasPairedDevice, settings.lanSyncEnabled) {
+        if (hasPairedDevice) {
+            val persistedEnabled = repository.settings.first().lanSyncEnabled
+            if (persistedEnabled) {
+                SyncForegroundService.start(context)
+                syncEngine.start()
+            }
         }
     }
 
@@ -396,7 +402,7 @@ fun ToolsAppShell(
                         },
                         onReconnect = {
                             SyncForegroundService.start(context)
-                            syncEngine.triggerReconnect()
+                            syncEngine.triggerReconnect(manual = true)
                         },
                         onAddDevice = { dev -> scope.launch { repository.upsertDevice(dev); syncEngine.triggerReconnect() } },
                         onRemoveDevice = { id -> scope.launch { repository.removeDevice(id); syncEngine.triggerReconnect() } },

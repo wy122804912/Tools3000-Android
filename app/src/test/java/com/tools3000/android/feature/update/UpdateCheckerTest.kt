@@ -59,4 +59,43 @@ class UpdateCheckerTest {
         assertEquals(hash, GithubReleaseParser.parseSha256Sums(sums, "Tools3000-Android-v0.2.0.apk"))
         assertNull(GithubReleaseParser.parseSha256Sums(sums, "other.apk"))
     }
+
+    @Test
+    fun parseWebLatestTagFromJsonOrRedirectUrl() {
+        val jsonBody = """{"id":123,"tag_name":"v0.1.0-m3"}"""
+        assertEquals(
+            "v0.1.0-m3",
+            GithubReleaseParser.parseWebLatestTag(jsonBody, "https://github.com/wy122804912/Tools3000-Android/releases/latest"),
+        )
+        assertEquals(
+            "v0.1.0-m4",
+            GithubReleaseParser.parseWebLatestTag(
+                "<html></html>",
+                "https://github.com/wy122804912/Tools3000-Android/releases/tag/v0.1.0-m4?ref=x",
+            ),
+        )
+        assertNull(GithubReleaseParser.parseWebLatestTag("{}", "https://github.com/wy122804912/Tools3000-Android/releases"))
+    }
+
+    @Test
+    fun parseExpandedAssetsExtractsApkAndChecksums() {
+        val html = """
+            <ul>
+              <li><a href="/wy122804912/Tools3000-Android/releases/download/v0.1.0-m3/SHA256SUMS.txt">SHA256SUMS.txt</a></li>
+              <li><a href="/wy122804912/Tools3000-Android/releases/download/v0.1.0-m3/Tools3000-Android-v0.1.0-m3-debug.apk">debug.apk</a></li>
+              <li><a href="/wy122804912/Tools3000-Android/releases/download/v0.1.0-m3/Tools3000-Android-v0.1.0-m3-release.apk">release.apk</a></li>
+            </ul>
+        """.trimIndent()
+        val info = GithubReleaseParser.parseExpandedAssets(html, "v0.1.0-m3", "wy122804912/Tools3000-Android").getOrThrow()
+        assertEquals("v0.1.0-m3", info.tagName)
+        assertEquals("Tools3000-Android-v0.1.0-m3-release.apk", info.apkName)
+        assertEquals(
+            "https://github.com/wy122804912/Tools3000-Android/releases/download/v0.1.0-m3/Tools3000-Android-v0.1.0-m3-release.apk",
+            info.apkDownloadUrl,
+        )
+        assertEquals(
+            "https://github.com/wy122804912/Tools3000-Android/releases/download/v0.1.0-m3/SHA256SUMS.txt",
+            info.sha256SumsUrl,
+        )
+    }
 }

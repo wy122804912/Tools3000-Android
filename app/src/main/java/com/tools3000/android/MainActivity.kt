@@ -10,8 +10,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.lifecycleScope
 import com.tools3000.android.data.prefs.UserSettings
+import com.tools3000.android.service.SyncForegroundService
 import com.tools3000.android.theme.Tools3000Theme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val sharedIncoming = mutableStateOf<SharedIncoming?>(null)
@@ -42,7 +46,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as Tools3000App).appUpdater.refreshInstallPermissionFlag()
+        val app = application as Tools3000App
+        app.appUpdater.refreshInstallPermissionFlag()
+        lifecycleScope.launch {
+            val enabled = app.repository.settings.first().lanSyncEnabled
+            val hasPaired = app.repository.getPairedDevicesSnapshot().any { it.protectedSecret.isNotBlank() }
+            if (enabled && hasPaired) {
+                SyncForegroundService.start(this@MainActivity)
+                app.syncEngine.onScreenOn()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
