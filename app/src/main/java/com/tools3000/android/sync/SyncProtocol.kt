@@ -2,6 +2,66 @@ package com.tools3000.android.sync
 
 import com.tools3000.android.data.db.PairedDeviceEntity
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+enum class RemoteAction(
+    val wireId: String,
+    val label: String,
+    val dangerous: Boolean = false,
+) {
+    MEDIA_PREV("media_prev", "上一曲"),
+    MEDIA_PLAY_PAUSE("media_play_pause", "播放 / 暂停"),
+    MEDIA_NEXT("media_next", "下一曲"),
+    VOLUME_DOWN("volume_down", "音量 -"),
+    VOLUME_MUTE("volume_mute", "静音"),
+    VOLUME_UP("volume_up", "音量 +"),
+    SLIDE_PREV("slide_prev", "上一页"),
+    SLIDE_NEXT("slide_next", "下一页"),
+    ESC("esc", "退出全屏"),
+    SCREENSHOT_TO_PHONE("screenshot_to_phone", "截取电脑屏幕"),
+    LOCK_SCREEN("lock_screen", "锁定电脑", dangerous = true),
+}
+
+internal fun buildRemoteActionMessagePlain(
+    action: String,
+    msgId: String,
+    originDeviceId: String,
+    originName: String,
+    sentAtMs: Long,
+): String = buildJsonObject {
+    put("type", "remote.action")
+    put("msgId", msgId)
+    put("originDeviceId", originDeviceId)
+    put("originName", originName)
+    put("sentAtMs", sentAtMs)
+    put(
+        "payload",
+        buildJsonObject {
+            put("action", action)
+        },
+    )
+}.toString()
+
+internal fun buildOpenUrlMessagePlain(
+    url: String,
+    msgId: String,
+    originDeviceId: String,
+    originName: String,
+    sentAtMs: Long,
+): String = buildJsonObject {
+    put("type", "url.open")
+    put("msgId", msgId)
+    put("originDeviceId", originDeviceId)
+    put("originName", originName)
+    put("sentAtMs", sentAtMs)
+    put(
+        "payload",
+        buildJsonObject {
+            put("url", url)
+        },
+    )
+}.toString()
 
 internal fun selectTargetDevice(
     devices: List<PairedDeviceEntity>,

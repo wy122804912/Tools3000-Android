@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DataObject
@@ -99,6 +100,7 @@ fun ClipboardScreen(
     onOpenJson: (String) -> Unit,
     onOpenJwt: (String) -> Unit,
     onOpenTimestamp: (String) -> Unit,
+    onOpenUrlOnPc: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val colors = ToolsTheme.colors
@@ -196,6 +198,9 @@ fun ClipboardScreen(
         Spacer(modifier = Modifier.height(12.dp))
 
         if (!detectedClipboardBanner.isNullOrBlank()) {
+            val bannerUrl = remember(detectedClipboardBanner) {
+                ClipboardSmartDetector.extractFirstHttpUrl(detectedClipboardBanner)
+            }
             ToolsCard(
                 borderColor = colors.accent.copy(alpha = 0.55f),
             ) {
@@ -213,7 +218,17 @@ fun ClipboardScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (bannerUrl != null) {
+                        ToolsPill(
+                            label = "电脑打开",
+                            icon = Icons.Outlined.Computer,
+                            onClick = { onOpenUrlOnPc(bannerUrl) },
+                        )
+                    }
                     ToolsPill(
                         label = "发电脑",
                         icon = Icons.AutoMirrored.Outlined.Send,
@@ -261,6 +276,7 @@ fun ClipboardScreen(
                         onOpenJson = onOpenJson,
                         onOpenJwt = onOpenJwt,
                         onOpenTimestamp = onOpenTimestamp,
+                        onOpenUrlOnPc = onOpenUrlOnPc,
                         onDelete = { onDelete(item) },
                     )
                 }
@@ -347,6 +363,7 @@ private fun ClipboardItemCard(
     onOpenJson: (String) -> Unit,
     onOpenJwt: (String) -> Unit,
     onOpenTimestamp: (String) -> Unit,
+    onOpenUrlOnPc: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -458,19 +475,27 @@ private fun ClipboardItemCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             when (insight?.type) {
-                SmartClipType.URL -> ToolsActionChip(
-                    icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                    label = "打开链接",
-                    tint = colors.accent,
-                    onClick = {
-                        runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(insight.actionValue))
-                            context.startActivity(intent)
-                        }.onFailure {
-                            Toast.makeText(context, "未找到可打开此链接的应用", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                )
+                SmartClipType.URL -> {
+                    ToolsActionChip(
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        label = "打开链接",
+                        tint = colors.accent,
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(insight.actionValue))
+                                context.startActivity(intent)
+                            }.onFailure {
+                                Toast.makeText(context, "未找到可打开此链接的应用", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                    ToolsActionChip(
+                        icon = Icons.Outlined.Computer,
+                        label = "电脑打开",
+                        tint = colors.accent,
+                        onClick = { onOpenUrlOnPc(insight.actionValue) },
+                    )
+                }
                 SmartClipType.JSON -> ToolsActionChip(
                     icon = Icons.Outlined.DataObject,
                     label = "JSON 格式化",

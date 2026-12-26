@@ -41,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DataObject
@@ -99,6 +100,7 @@ fun QrToolScreen(
     initialTabScan: Boolean,
     initialText: String,
     onSendToPc: (String) -> Unit,
+    onOpenUrlOnPc: (String) -> Unit,
     onPairWithQr: suspend (ParsedQrPayload.Tools3000Pair) -> Result<PairedDeviceEntity>,
     onOpenJsonWith: (String) -> Unit,
 ) {
@@ -129,6 +131,7 @@ fun QrToolScreen(
         if (scanMode) {
             QrScanPane(
                 onSendToPc = onSendToPc,
+                onOpenUrlOnPc = onOpenUrlOnPc,
                 onPairWithQr = onPairWithQr,
                 onOpenJsonWith = onOpenJsonWith,
             )
@@ -238,6 +241,7 @@ private fun QrGeneratePane(initialText: String) {
 @Composable
 private fun QrScanPane(
     onSendToPc: (String) -> Unit,
+    onOpenUrlOnPc: (String) -> Unit,
     onPairWithQr: suspend (ParsedQrPayload.Tools3000Pair) -> Result<PairedDeviceEntity>,
     onOpenJsonWith: (String) -> Unit,
 ) {
@@ -386,6 +390,12 @@ private fun QrScanPane(
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(parsed.raw)))
                                     }
                                 },
+                            )
+                            ToolsActionChip(
+                                icon = Icons.Outlined.Computer,
+                                label = "电脑打开",
+                                tint = colors.accent,
+                                onClick = { onOpenUrlOnPc(parsed.raw) },
                             )
                             ToolsActionChip(
                                 icon = Icons.Outlined.ContentCopy,

@@ -16,6 +16,7 @@ import com.tools3000.android.data.HashUtils
 import com.tools3000.android.data.crypto.KeystoreCipher
 import com.tools3000.android.data.db.PairedDeviceEntity
 import com.tools3000.android.data.db.TransferEntity
+import com.tools3000.android.feature.clipboard.ClipboardSmartDetector
 import com.tools3000.android.feature.qr.ParsedQrPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -545,6 +546,56 @@ class SyncEngine(
         }
         repository.enqueueClipboard(saved)
         return false
+    }
+
+    suspend fun openUrlOnPc(rawUrl: String): Result<String> {
+        val url = ClipboardSmartDetector.extractFirstHttpUrl(rawUrl)
+            ?: return Result.failure(IllegalArgumentException("仅支持 http/https 链接"))
+        val state = _connectionState.value as? ConnectionState.Connected
+        val ws = activeWs
+        val key = activeSessionKey
+        if (state == null || ws == null || key == null) {
+            return Result.failure(IllegalStateException("电脑未连接，无法在电脑打开链接"))
+        }
+        val mobileId = repository.settingsStore.getOrCreateMobileDeviceId()
+        val mobileName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android" }
+        val plain = buildOpenUrlMessagePlain(
+            url = url,
+            msgId = UUID.randomUUID().toString(),
+            originDeviceId = mobileId,
+            originName = mobileName,
+            sentAtMs = System.currentTimeMillis(),
+        )
+        val env = LanCrypto.encryptEnvelope(plain, key)
+        return if (ws.send(env)) {
+            Result.success(state.deviceName)
+        } else {
+            Result.failure(IllegalStateException("发送失败，请重试"))
+        }
+    }
+
+    suspend fun sendRemoteAction(action: RemoteAction): Result<String> {
+        val state = _connectionState.value as? ConnectionState.Connected
+        val ws = activeWs
+        val key = activeSessionKey
+        if (state == null || ws == null || key == null) {
+            return Result.failure(IllegalStateException("电脑未连接，无法执行遥控动作"))
+        }
+        val mobileId = repository.settingsStore.getOrCreateMobileDeviceId()
+        val mobileName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android" }
+        val plain = buildRemoteActionMessagePlain(
+            action = action.wireId,
+            msgId = UUID.randomUUID().toString(),
+            originDeviceId = mobileId,
+            originName = mobileName,
+            sentAtMs = System.currentTimeMillis(),
+        )
+        val env = LanCrypto.encryptEnvelope(plain, key)
+        return if (ws.send(env)) {
+            Result.success(state.deviceName)
+        } else {
+            Result.failure(IllegalStateException("指令发送失败，请重试"))
+        }
     }
 
     private suspend fun openWebSocket(

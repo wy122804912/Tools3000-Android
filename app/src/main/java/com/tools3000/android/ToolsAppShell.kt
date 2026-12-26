@@ -68,6 +68,7 @@ import com.tools3000.android.feature.devtools.ToolboxHubScreen
 import com.tools3000.android.feature.ocr.OcrToolScreen
 import com.tools3000.android.feature.qr.ParsedQrPayload
 import com.tools3000.android.feature.qr.QrToolScreen
+import com.tools3000.android.feature.remote.RemoteControlScreen
 import com.tools3000.android.feature.settings.SettingsScreen
 import com.tools3000.android.feature.transfer.TransferScreen
 import com.tools3000.android.feature.update.AppUpdater
@@ -75,6 +76,7 @@ import com.tools3000.android.feature.update.InstallLaunchResult
 import com.tools3000.android.service.SyncForegroundService
 import com.tools3000.android.sync.ChannelKind
 import com.tools3000.android.sync.ConnectionState
+import com.tools3000.android.sync.RemoteAction
 import com.tools3000.android.sync.SyncEngine
 import com.tools3000.android.sync.selectTargetDevice
 import com.tools3000.android.theme.CodeBadge
@@ -225,7 +227,38 @@ fun ToolsAppShell(
         }
     }
 
+    fun openUrlOnPc(url: String) {
+        if (url.isBlank()) return
+        scope.launch {
+            syncEngine.openUrlOnPc(url)
+                .onSuccess { deviceName ->
+                    Toast.makeText(context, "已在 $deviceName 打开链接", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "打开失败", Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
+
+    fun sendRemoteAction(action: RemoteAction) {
+        scope.launch {
+            syncEngine.sendRemoteAction(action)
+                .onSuccess { deviceName ->
+                    val msg = when (action) {
+                        RemoteAction.SCREENSHOT_TO_PHONE -> "已触发 $deviceName 截屏，截图将自动传回互传页"
+                        RemoteAction.LOCK_SCREEN -> "已向 $deviceName 发送锁屏指令"
+                        else -> "已执行：${action.label}"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "指令发送失败", Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
+
     val topTitle = when (activeTool) {
+        ToolRoute.REMOTE -> "电脑遥控板"
         ToolRoute.JSON -> "JSON 工坊"
         ToolRoute.CODEC -> "编解码 / 哈希"
         ToolRoute.TIMESTAMP -> "时间戳转换"
@@ -364,6 +397,18 @@ fun ToolsAppShell(
                 .padding(innerPadding),
         ) {
             when (activeTool) {
+                ToolRoute.REMOTE -> RemoteControlScreen(
+                    connectionState = connectionState,
+                    onSendAction = { sendRemoteAction(it) },
+                    onReconnect = {
+                        SyncForegroundService.start(context)
+                        syncEngine.triggerReconnect(manual = true)
+                    },
+                    onOpenTransfer = {
+                        activeTool = null
+                        currentTab = MainTab.TRANSFER
+                    },
+                )
                 ToolRoute.JSON -> JsonToolScreen(
                     initialText = toolSeedText,
                     onSendToPc = { sendTextToPc(it) },
@@ -381,6 +426,7 @@ fun ToolsAppShell(
                     initialTabScan = activeTool == ToolRoute.QR_SCAN,
                     initialText = toolSeedText,
                     onSendToPc = { sendTextToPc(it) },
+                    onOpenUrlOnPc = { openUrlOnPc(it) },
                     onPairWithQr = { pair: ParsedQrPayload.Tools3000Pair ->
                         val res = syncEngine.pairWithQr(pair)
                         if (res.isSuccess) {
@@ -469,6 +515,7 @@ fun ToolsAppShell(
                             toolSeedText = text
                             activeTool = ToolRoute.TIMESTAMP
                         },
+                        onOpenUrlOnPc = { openUrlOnPc(it) },
                     )
                     MainTab.TRANSFER -> TransferScreen(
                         transfers = transfers,

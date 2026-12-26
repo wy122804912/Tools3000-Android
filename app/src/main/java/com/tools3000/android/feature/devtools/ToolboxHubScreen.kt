@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,6 +36,7 @@ import com.tools3000.android.theme.ToolsCard
 import com.tools3000.android.theme.ToolsTheme
 
 enum class ToolRoute {
+    REMOTE,
     JSON,
     CODEC,
     TIMESTAMP,
@@ -54,6 +56,9 @@ private data class ToolEntry(
 @Composable
 fun ToolboxHubScreen(onOpenTool: (ToolRoute) -> Unit) {
     val colors = ToolsTheme.colors
+    val pcLinkTools = listOf(
+        ToolEntry(ToolRoute.REMOTE, "电脑遥控板", "媒体音量、PPT 翻页、远程截屏回传与一键锁屏", Icons.Outlined.SettingsRemote, colors.accent),
+    )
     val devTools = listOf(
         ToolEntry(ToolRoute.JSON, "JSON 工坊", "格式化、压缩、转义、校验与节点折叠树", Icons.Outlined.DataObject, colors.accent),
         ToolEntry(ToolRoute.CODEC, "编解码 / 哈希", "Base64、URL、JWT 过期解析、Unicode、MD5/SHA", Icons.Outlined.Code, Color(0xFF0891B2)),
@@ -73,6 +78,17 @@ fun ToolboxHubScreen(onOpenTool: (ToolRoute) -> Unit) {
         contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
     ) {
         item {
+            SectionHeader(title = "电脑联动（连接电脑可用）")
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                pcLinkTools.forEach { entry ->
+                    ToolEntryCard(entry = entry, onClick = { onOpenTool(entry.route) })
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
             SectionHeader(title = "手机原生效率工具（离线可用）")
             Spacer(modifier = Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
