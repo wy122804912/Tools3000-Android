@@ -3,7 +3,14 @@ package com.tools3000.android.sync
 import com.tools3000.android.data.db.ClipboardEntity
 import com.tools3000.android.data.db.PairedDeviceEntity
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 internal data class DeltaClipInput(
@@ -177,3 +184,64 @@ data class ClipboardSyncPayload(
     val note: String = "",
     val updatedAtMs: Long = 0L,
 )
+
+data class RemoteVaultBackupInfo(
+    val backupId: String,
+    val deviceName: String,
+    val revision: Long,
+    val entryCount: Int,
+    val updatedAtMs: Long,
+    val backedUpAtMs: Long,
+    val payloadSha256: String,
+    val isCurrentDevice: Boolean,
+)
+
+data class VaultBackupUploadResult(
+    val backupId: String,
+    val revision: Long,
+    val entryCount: Int,
+    val backedUpAtMs: Long,
+    val payloadSha256: String,
+)
+
+private val protocolJson = Json { ignoreUnknownKeys = true }
+
+internal fun parseVaultBackupUploadResponse(rawJson: String): Result<VaultBackupUploadResult> = runCatching {
+    val obj = protocolJson.parseToJsonElement(rawJson) as? JsonObject
+        ?: throw IllegalArgumentException("响应格式无效")
+    if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+        val err = obj["error"]?.jsonPrimitive?.content.orEmpty().ifBlank { "备份被拒绝" }
+        throw IllegalStateException(err)
+    }
+    VaultBackupUploadResult(
+        backupId = obj["backupId"]?.jsonPrimitive?.content.orEmpty(),
+        revision = obj["revision"]?.jsonPrimitive?.longOrNull ?: 0L,
+        entryCount = obj["entryCount"]?.jsonPrimitive?.intOrNull ?: 0,
+        backedUpAtMs = obj["backedUpAtMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+        payloadSha256 = obj["payloadSha256"]?.jsonPrimitive?.content.orEmpty(),
+    )
+}
+
+internal fun parseRemoteVaultBackupsList(plainJson: String): Result<List<RemoteVaultBackupInfo>> = runCatching {
+    val obj = protocolJson.parseToJsonElement(plainJson) as? JsonObject
+        ?: throw IllegalArgumentException("备份列表格式无效")
+    if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+        throw IllegalStateException("读取备份列表失败")
+    }
+    val arr = obj["backups"] as? JsonArray ?: return@runCatching emptyList()
+    arr.mapNotNull { el ->
+        val item = el as? JsonObject ?: return@mapNotNull null
+        val backupId = item["backupId"]?.jsonPrimitive?.content.orEmpty()
+        if (backupId.isBlank()) return@mapNotNull null
+        RemoteVaultBackupInfo(
+            backupId = backupId,
+            deviceName = item["deviceName"]?.jsonPrimitive?.content.orEmpty().ifBlank { backupId },
+            revision = item["revision"]?.jsonPrimitive?.longOrNull ?: 0L,
+            entryCount = item["entryCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            updatedAtMs = item["updatedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+            backedUpAtMs = item["backedUpAtMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+            payloadSha256 = item["payloadSha256"]?.jsonPrimitive?.content.orEmpty(),
+            isCurrentDevice = item["isCurrentDevice"]?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
+}

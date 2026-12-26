@@ -701,7 +701,7 @@ fun SettingsScreen(
                     Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.success, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "默认零第三方云服务依赖。密码库记录、密码生成器结果与本地敏感文件路径绝不进入同步通道。",
+                        text = "默认零第三方云服务依赖。手机密码库与电脑密码库相互独立并本地加密存储，默认不自动上传；仅在显式开启「自动备份到电脑」时通过局域网加密信道备份至已配对电脑。",
                         color = colors.textSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )

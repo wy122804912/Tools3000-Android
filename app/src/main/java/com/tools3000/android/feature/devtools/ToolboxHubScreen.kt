@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
@@ -37,6 +38,7 @@ import com.tools3000.android.theme.ToolsTheme
 
 enum class ToolRoute {
     REMOTE,
+    PASSWORD_VAULT,
     JSON,
     CODEC,
     TIMESTAMP,
@@ -65,6 +67,7 @@ fun ToolboxHubScreen(onOpenTool: (ToolRoute) -> Unit) {
         ToolEntry(ToolRoute.TIMESTAMP, "时间戳转换", "实时秒/毫秒、双向互转、UTC 与快捷偏移", Icons.Outlined.Schedule, Color(0xFF7C3AED)),
     )
     val hardwareTools = listOf(
+        ToolEntry(ToolRoute.PASSWORD_VAULT, "手机密码库", "独立加密存储，手机通行证解锁（可选 1 小时免验）与备份到电脑", Icons.Outlined.Lock, Color(0xFF0F766E)),
         ToolEntry(ToolRoute.QR_SCAN, "扫码识别", "配对桌面端、识别 URL / Wi-Fi / 文本一键发电脑", Icons.Outlined.QrCodeScanner, Color(0xFF059669)),
         ToolEntry(ToolRoute.QR_GENERATE, "生成二维码", "文本或剪贴板转白底高对比二维码，支持保存分享", Icons.Outlined.QrCode2, Color(0xFFD97706)),
         ToolEntry(ToolRoute.OCR, "拍照 OCR", "本地中英文离线识别，结果编辑后直发电脑剪贴板", Icons.Outlined.DocumentScanner, Color(0xFFE11D48)),

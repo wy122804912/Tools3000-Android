@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Schedule
@@ -101,6 +102,7 @@ fun ClipboardScreen(
     onOpenJwt: (String) -> Unit,
     onOpenTimestamp: (String) -> Unit,
     onOpenUrlOnPc: (String) -> Unit,
+    onOpenPasswordVault: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val colors = ToolsTheme.colors
@@ -178,6 +180,11 @@ fun ClipboardScreen(
                 label = "新建",
                 icon = Icons.Outlined.Add,
                 onClick = { showAddDialog = true },
+            )
+            ToolsPill(
+                label = "密码库",
+                icon = Icons.Outlined.Lock,
+                onClick = onOpenPasswordVault,
             )
             ClipFilter.entries.forEach { tab ->
                 ToolsPill(

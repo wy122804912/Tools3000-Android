@@ -37,6 +37,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 ToolsAppShell(
                     repository = app.repository,
+                    vaultStore = app.vaultStore,
+                    vaultAccess = app.vaultAccess,
                     syncEngine = app.syncEngine,
                     appUpdater = app.appUpdater,
                     sharedIncoming = sharedIncoming.value,

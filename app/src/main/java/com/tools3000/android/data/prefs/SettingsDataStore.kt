@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.tools3000.android.theme.AccentPreset
@@ -24,6 +25,11 @@ data class UserSettings(
     val notifyOnReceive: Boolean = true,
     val mobileDeviceId: String = "",
     val activeDeviceId: String = "",
+    val vaultAutoBackupToPc: Boolean = false,
+    val vaultLeaseOneHourEnabled: Boolean = true,
+    val vaultLastBackupAtMs: Long = 0L,
+    val vaultLastBackupRevision: Long = 0L,
+    val vaultLastBackupDeviceName: String = "",
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -37,6 +43,11 @@ class SettingsDataStore(private val context: Context) {
         val NOTIFY_ON_RECEIVE = booleanPreferencesKey("notify_on_receive")
         val MOBILE_DEVICE_ID = stringPreferencesKey("mobile_device_id")
         val ACTIVE_DEVICE_ID = stringPreferencesKey("active_device_id")
+        val VAULT_AUTO_BACKUP_TO_PC = booleanPreferencesKey("vault_auto_backup_to_pc")
+        val VAULT_LEASE_ONE_HOUR = booleanPreferencesKey("vault_lease_one_hour_enabled")
+        val VAULT_LAST_BACKUP_AT_MS = longPreferencesKey("vault_last_backup_at_ms")
+        val VAULT_LAST_BACKUP_REVISION = longPreferencesKey("vault_last_backup_revision")
+        val VAULT_LAST_BACKUP_DEVICE_NAME = stringPreferencesKey("vault_last_backup_device_name")
     }
 
     val settings: Flow<UserSettings> = context.toolsDataStore.data.map { prefs ->
@@ -50,6 +61,11 @@ class SettingsDataStore(private val context: Context) {
             notifyOnReceive = prefs[Keys.NOTIFY_ON_RECEIVE] ?: true,
             mobileDeviceId = prefs[Keys.MOBILE_DEVICE_ID].orEmpty(),
             activeDeviceId = prefs[Keys.ACTIVE_DEVICE_ID].orEmpty(),
+            vaultAutoBackupToPc = prefs[Keys.VAULT_AUTO_BACKUP_TO_PC] ?: false,
+            vaultLeaseOneHourEnabled = prefs[Keys.VAULT_LEASE_ONE_HOUR] ?: true,
+            vaultLastBackupAtMs = prefs[Keys.VAULT_LAST_BACKUP_AT_MS] ?: 0L,
+            vaultLastBackupRevision = prefs[Keys.VAULT_LAST_BACKUP_REVISION] ?: 0L,
+            vaultLastBackupDeviceName = prefs[Keys.VAULT_LAST_BACKUP_DEVICE_NAME].orEmpty(),
         )
     }
 
@@ -79,6 +95,22 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setActiveDeviceId(deviceId: String) {
         context.toolsDataStore.edit { it[Keys.ACTIVE_DEVICE_ID] = deviceId.trim() }
+    }
+
+    suspend fun setVaultAutoBackupToPc(enabled: Boolean) {
+        context.toolsDataStore.edit { it[Keys.VAULT_AUTO_BACKUP_TO_PC] = enabled }
+    }
+
+    suspend fun setVaultLeaseOneHourEnabled(enabled: Boolean) {
+        context.toolsDataStore.edit { it[Keys.VAULT_LEASE_ONE_HOUR] = enabled }
+    }
+
+    suspend fun setVaultLastBackupMeta(atMs: Long, revision: Long, deviceName: String) {
+        context.toolsDataStore.edit {
+            it[Keys.VAULT_LAST_BACKUP_AT_MS] = atMs
+            it[Keys.VAULT_LAST_BACKUP_REVISION] = revision
+            it[Keys.VAULT_LAST_BACKUP_DEVICE_NAME] = deviceName.trim()
+        }
     }
 
     suspend fun getOrCreateMobileDeviceId(): String {

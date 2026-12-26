@@ -1,9 +1,14 @@
 package com.tools3000.android.data
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +18,9 @@ import java.util.Locale
 
 object AndroidClipboardHelper {
     private const val SHARED_COPY_PREFIX = "clip_copy_"
+    private const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingClearRunnable: Runnable? = null
 
     fun readText(context: Context): String? {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
@@ -27,6 +35,43 @@ object AndroidClipboardHelper {
         if (showToast) {
             Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun copySensitiveText(
+        context: Context,
+        text: String,
+        label: String = "Tools3000 Password",
+        autoClearMs: Long = 30_000L,
+    ) {
+        val appContext = context.applicationContext
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = ClipData.newPlainText(label, text)
+        clip.description.extras = PersistableBundle().apply {
+            val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ClipDescription.EXTRA_IS_SENSITIVE
+            } else {
+                EXTRA_IS_SENSITIVE_COMPAT
+            }
+            putBoolean(key, true)
+        }
+        cm.setPrimaryClip(clip)
+        val expectedHash = HashUtils.sha256Hex(text)
+        pendingClearRunnable?.let { mainHandler.removeCallbacks(it) }
+        val clearTask = Runnable {
+            pendingClearRunnable = null
+            val current = readText(appContext) ?: return@Runnable
+            if (HashUtils.sha256Hex(current) == expectedHash) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching { cm.clearPrimaryClip() }
+                } else {
+                    runCatching { cm.setPrimaryClip(ClipData.newPlainText("", "")) }
+                }
+            }
+        }
+        pendingClearRunnable = clearTask
+        mainHandler.postDelayed(clearTask, autoClearMs)
+        val seconds = (autoClearMs / 1000L).coerceAtLeast(1L)
+        Toast.makeText(appContext, "已复制密码（${seconds} 秒后自动清空剪贴板）", Toast.LENGTH_SHORT).show()
     }
 
     suspend fun copyImage(

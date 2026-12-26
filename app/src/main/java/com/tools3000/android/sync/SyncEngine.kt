@@ -18,6 +18,7 @@ import com.tools3000.android.data.db.PairedDeviceEntity
 import com.tools3000.android.data.db.TransferEntity
 import com.tools3000.android.feature.clipboard.ClipboardSmartDetector
 import com.tools3000.android.feature.qr.ParsedQrPayload
+import com.tools3000.android.feature.vault.PasswordVaultStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -128,6 +129,7 @@ internal object HeartbeatPolicy {
 class SyncEngine(
     private val context: Context,
     private val repository: AppRepository,
+    private val vaultStore: PasswordVaultStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -512,6 +514,7 @@ class SyncEngine(
     }
 
     suspend fun sendClipboardText(rawText: String, sourceDevice: String = "本机"): Boolean {
+        if (vaultStore?.isProtectedText(rawText) == true) return false
         val saved = repository.saveClipboardText(rawText, sourceDevice = sourceDevice, enqueueSend = false)
             ?: return false
         val ws = activeWs
@@ -598,6 +601,119 @@ class SyncEngine(
         }
     }
 
+    suspend fun uploadVaultBackup(backupPlainJson: String, revision: Long): Result<VaultBackupUploadResult> =
+        withContext(Dispatchers.IO) {
+            val state = _connectionState.value as? ConnectionState.Connected
+            val ep = activeEndpoint
+            val key = activeSessionKey
+            if (state == null || ep == null || key == null) {
+                return@withContext Result.failure(IllegalStateException("电脑未连接，无法上传备份"))
+            }
+            val mobileId = repository.settingsStore.getOrCreateMobileDeviceId()
+            val path = "/api/v1/vault/backup"
+            val ts = System.currentTimeMillis().toString()
+            val sig = LanCrypto.signRequest(key, "POST", path, ts)
+            val env = LanCrypto.encryptEnvelope(backupPlainJson, key)
+            val req = Request.Builder()
+                .url("http://${ep.host}:${ep.port}$path")
+                .addHeader("X-T3K-Device", mobileId)
+                .addHeader("X-T3K-Ts", ts)
+                .addHeader("X-T3K-Sig", sig)
+                .post(env.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            runCatching {
+                fileClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("备份失败 (${resp.code})：$respBody")
+                    }
+                    val parsed = parseVaultBackupUploadResponse(respBody).getOrThrow()
+                    vaultStore?.clearPendingBackup()
+                    val backedAt = if (parsed.backedUpAtMs > 0L) parsed.backedUpAtMs else System.currentTimeMillis()
+                    repository.settingsStore.setVaultLastBackupMeta(
+                        atMs = backedAt,
+                        revision = if (parsed.revision > 0L) parsed.revision else revision,
+                        deviceName = state.deviceName,
+                    )
+                    parsed
+                }
+            }
+        }
+
+    fun triggerAutoVaultBackupIfNeeded() {
+        val store = vaultStore ?: return
+        scope.launch {
+            val currentSettings = repository.settings.first()
+            if (!currentSettings.vaultAutoBackupToPc) return@launch
+            if (_connectionState.value !is ConnectionState.Connected) return@launch
+            val pending = store.readPendingBackup()
+            if (pending != null) {
+                uploadVaultBackup(pending.first, pending.second)
+            }
+        }
+    }
+
+    suspend fun listRemoteVaultBackups(): Result<List<RemoteVaultBackupInfo>> = withContext(Dispatchers.IO) {
+        val ep = activeEndpoint
+        val key = activeSessionKey
+        if (_connectionState.value !is ConnectionState.Connected || ep == null || key == null) {
+            return@withContext Result.failure(IllegalStateException("电脑未连接，无法读取备份列表"))
+        }
+        val mobileId = repository.settingsStore.getOrCreateMobileDeviceId()
+        val path = "/api/v1/vault/backups"
+        val ts = System.currentTimeMillis().toString()
+        val sig = LanCrypto.signRequest(key, "GET", path, ts)
+        val req = Request.Builder()
+            .url("http://${ep.host}:${ep.port}$path")
+            .addHeader("X-T3K-Device", mobileId)
+            .addHeader("X-T3K-Ts", ts)
+            .addHeader("X-T3K-Sig", sig)
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("读取备份列表失败 (${resp.code})")
+                }
+                val envText = resp.body?.string().orEmpty()
+                val plain = LanCrypto.decryptEnvelope(envText, key).getOrThrow()
+                parseRemoteVaultBackupsList(plain).getOrThrow()
+            }
+        }
+    }
+
+    suspend fun downloadRemoteVaultBackup(backupId: String): Result<String> = withContext(Dispatchers.IO) {
+        val ep = activeEndpoint
+        val key = activeSessionKey
+        if (_connectionState.value !is ConnectionState.Connected || ep == null || key == null) {
+            return@withContext Result.failure(IllegalStateException("电脑未连接，无法下载备份"))
+        }
+        val safeId = backupId.trim()
+        if (safeId.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("备份标识无效"))
+        }
+        val mobileId = repository.settingsStore.getOrCreateMobileDeviceId()
+        val path = "/api/v1/vault/backup/$safeId"
+        val ts = System.currentTimeMillis().toString()
+        val sig = LanCrypto.signRequest(key, "GET", path, ts)
+        val req = Request.Builder()
+            .url("http://${ep.host}:${ep.port}$path")
+            .addHeader("X-T3K-Device", mobileId)
+            .addHeader("X-T3K-Ts", ts)
+            .addHeader("X-T3K-Sig", sig)
+            .get()
+            .build()
+        runCatching {
+            fileClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("下载备份失败 (${resp.code})")
+                }
+                val envText = resp.body?.string().orEmpty()
+                LanCrypto.decryptEnvelope(envText, key).getOrThrow()
+            }
+        }
+    }
+
     private suspend fun openWebSocket(
         device: PairedDeviceEntity,
         sessionKey: ByteArray,
@@ -642,6 +758,7 @@ class SyncEngine(
                         pullDelta(endpoint, sessionKey, mobileId, device.name)
                         flushOutbox(webSocket, sessionKey, mobileId)
                         uploadPendingTransfers()
+                        triggerAutoVaultBackupIfNeeded()
                     }
                 }
 

@@ -1,6 +1,7 @@
 package com.tools3000.android
 
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -73,6 +74,9 @@ import com.tools3000.android.feature.settings.SettingsScreen
 import com.tools3000.android.feature.transfer.TransferScreen
 import com.tools3000.android.feature.update.AppUpdater
 import com.tools3000.android.feature.update.InstallLaunchResult
+import com.tools3000.android.feature.vault.MobilePasswordAccess
+import com.tools3000.android.feature.vault.PasswordVaultScreen
+import com.tools3000.android.feature.vault.PasswordVaultStore
 import com.tools3000.android.service.SyncForegroundService
 import com.tools3000.android.sync.ChannelKind
 import com.tools3000.android.sync.ConnectionState
@@ -102,6 +106,8 @@ data class SharedIncoming(
 @Composable
 fun ToolsAppShell(
     repository: AppRepository,
+    vaultStore: PasswordVaultStore,
+    vaultAccess: MobilePasswordAccess,
     syncEngine: SyncEngine,
     appUpdater: AppUpdater,
     sharedIncoming: SharedIncoming?,
@@ -154,6 +160,9 @@ fun ToolsAppShell(
     }
 
     val hasPairedDevice = devices.any { it.protectedSecret.isNotBlank() }
+    LaunchedEffect(settings.vaultLeaseOneHourEnabled) {
+        vaultAccess.setLeaseEnabled(settings.vaultLeaseOneHourEnabled)
+    }
     LaunchedEffect(hasPairedDevice, settings.lanSyncEnabled) {
         if (hasPairedDevice) {
             val persistedEnabled = repository.settings.first().lanSyncEnabled
@@ -168,6 +177,10 @@ fun ToolsAppShell(
         if (clipboardResumeTick <= 0) return@LaunchedEffect
         val text = AndroidClipboardHelper.readText(context)?.trimEnd()
         if (text.isNullOrBlank()) return@LaunchedEffect
+        if (vaultStore.isProtectedText(text)) {
+            detectedClipboardBanner = null
+            return@LaunchedEffect
+        }
         val hash = HashUtils.sha256Hex(text)
         if (syncEngine.echoGuard.shouldIgnore(hash)) return@LaunchedEffect
         if (hash == lastHandledClipboardHash) return@LaunchedEffect
@@ -217,6 +230,10 @@ fun ToolsAppShell(
 
     fun sendTextToPc(text: String) {
         if (text.isBlank()) return
+        if (vaultStore.isProtectedText(text)) {
+            Toast.makeText(context, "检测到受保护密码内容，已阻止进入剪贴板同步", Toast.LENGTH_SHORT).show()
+            return
+        }
         scope.launch {
             val sent = syncEngine.sendClipboardText(text, sourceDevice = "本机")
             Toast.makeText(
@@ -224,6 +241,45 @@ fun ToolsAppShell(
                 if (sent) "已实时发送到电脑" else "已加入待同步队列（连接电脑后自动发送）",
                 Toast.LENGTH_SHORT,
             ).show()
+        }
+    }
+
+    fun backupVaultToPc(silentWhenOffline: Boolean = false) {
+        scope.launch {
+            val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android" }
+            val exported = vaultStore.exportBackupPlainJson(deviceName)
+            if (exported == null) {
+                if (!silentWhenOffline) {
+                    Toast.makeText(context, "密码库暂不可用，无法生成备份", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val (plainJson, rev) = exported
+            if (connectionState !is ConnectionState.Connected) {
+                if (settings.vaultAutoBackupToPc) {
+                    vaultStore.stagePendingBackup(plainJson, rev)
+                    if (!silentWhenOffline) {
+                        Toast.makeText(context, "当前未连接电脑，已加密暂存待自动备份", Toast.LENGTH_SHORT).show()
+                    }
+                } else if (!silentWhenOffline) {
+                    Toast.makeText(context, "请先连接已配对电脑后再备份", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            syncEngine.uploadVaultBackup(plainJson, rev)
+                .onSuccess { res ->
+                    if (!silentWhenOffline) {
+                        Toast.makeText(context, "已加密备份到电脑（共 ${res.entryCount} 条）", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .onFailure { err ->
+                    if (settings.vaultAutoBackupToPc) {
+                        vaultStore.stagePendingBackup(plainJson, rev)
+                    }
+                    if (!silentWhenOffline) {
+                        Toast.makeText(context, err.message ?: "备份失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
         }
     }
 
@@ -259,6 +315,7 @@ fun ToolsAppShell(
 
     val topTitle = when (activeTool) {
         ToolRoute.REMOTE -> "电脑遥控板"
+        ToolRoute.PASSWORD_VAULT -> "手机密码库"
         ToolRoute.JSON -> "JSON 工坊"
         ToolRoute.CODEC -> "编解码 / 哈希"
         ToolRoute.TIMESTAMP -> "时间戳转换"
@@ -409,6 +466,38 @@ fun ToolsAppShell(
                         currentTab = MainTab.TRANSFER
                     },
                 )
+                ToolRoute.PASSWORD_VAULT -> PasswordVaultScreen(
+                    vaultStore = vaultStore,
+                    vaultAccess = vaultAccess,
+                    settings = settings,
+                    connectionState = connectionState,
+                    onSetLeaseOneHourEnabled = { enabled ->
+                        scope.launch { repository.settingsStore.setVaultLeaseOneHourEnabled(enabled) }
+                    },
+                    onSetAutoBackupToPc = { enabled ->
+                        scope.launch {
+                            repository.settingsStore.setVaultAutoBackupToPc(enabled)
+                            if (enabled && vaultStore.size() > 0 && connectionState is ConnectionState.Connected) {
+                                backupVaultToPc(silentWhenOffline = true)
+                            }
+                        }
+                    },
+                    onBackupNow = { backupVaultToPc(silentWhenOffline = false) },
+                    onListRemoteBackups = { syncEngine.listRemoteVaultBackups() },
+                    onRestoreBackup = { backupId, mode ->
+                        val dl = syncEngine.downloadRemoteVaultBackup(backupId)
+                        if (dl.isFailure) {
+                            Result.failure(dl.exceptionOrNull() ?: IllegalStateException("下载备份失败"))
+                        } else {
+                            vaultStore.importBackupPlainJson(dl.getOrThrow(), mode)
+                        }
+                    },
+                    onAfterVaultMutated = {
+                        if (settings.vaultAutoBackupToPc) {
+                            backupVaultToPc(silentWhenOffline = true)
+                        }
+                    },
+                )
                 ToolRoute.JSON -> JsonToolScreen(
                     initialText = toolSeedText,
                     onSendToPc = { sendTextToPc(it) },
@@ -471,6 +560,8 @@ fun ToolsAppShell(
                             val text = AndroidClipboardHelper.readText(context)
                             if (text == null) {
                                 Toast.makeText(context, "系统剪贴板为空", Toast.LENGTH_SHORT).show()
+                            } else if (vaultStore.isProtectedText(text)) {
+                                Toast.makeText(context, "检测到受保护密码内容，已忽略收录", Toast.LENGTH_SHORT).show()
                             } else {
                                 scope.launch {
                                     repository.saveClipboardText(text, sourceDevice = "本机")
@@ -516,6 +607,10 @@ fun ToolsAppShell(
                             activeTool = ToolRoute.TIMESTAMP
                         },
                         onOpenUrlOnPc = { openUrlOnPc(it) },
+                        onOpenPasswordVault = {
+                            toolSeedText = ""
+                            activeTool = ToolRoute.PASSWORD_VAULT
+                        },
                     )
                     MainTab.TRANSFER -> TransferScreen(
                         transfers = transfers,
