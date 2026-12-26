@@ -31,6 +31,7 @@ class PasswordVaultStore(
         val updatedAtMs: Long,
         val pinned: Boolean = false,
         val hidden: Boolean = false,
+        val category: String = "",
     )
 
     @Serializable
@@ -104,13 +105,17 @@ class PasswordVaultStore(
         }
     }
 
-    fun add(description: String, secret: String): Result<VaultEntryMeta> = synchronized(lock) {
+    fun add(description: String, secret: String, category: String = ""): Result<VaultEntryMeta> = synchronized(lock) {
         if (!ensureLoadedForWriteLocked()) {
             return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))
         }
         val cleanDesc = description.trim()
+        val cleanCategory = PasswordVaultValidator.normalizeCategory(category)
         if (!PasswordVaultValidator.isValid(cleanDesc, secret)) {
             return@synchronized Result.failure(IllegalArgumentException("描述或密码格式无效，且描述中不能包含密码明文"))
+        }
+        if (!PasswordVaultValidator.isValidCategory(cleanCategory, secret)) {
+            return@synchronized Result.failure(IllegalArgumentException("分类格式无效（最多 64 字节、不可换行且不能包含密码明文）"))
         }
         if (storedEntries.size >= PasswordVaultValidator.MAX_ENTRIES) {
             return@synchronized Result.failure(IllegalStateException("密码库条目已达上限"))
@@ -130,6 +135,7 @@ class PasswordVaultStore(
             matchTag = tag,
             createdAtMs = ts,
             updatedAtMs = ts,
+            category = cleanCategory,
         )
         val next = ArrayList<StoredEntry>(storedEntries.size + 1).apply {
             add(entry)
@@ -141,7 +147,7 @@ class PasswordVaultStore(
         Result.success(toMeta(entry))
     }
 
-    fun update(id: String, description: String, secret: String): Result<VaultEntryMeta> = synchronized(lock) {
+    fun update(id: String, description: String, secret: String, category: String = ""): Result<VaultEntryMeta> = synchronized(lock) {
         if (!ensureLoadedForWriteLocked()) {
             return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))
         }
@@ -150,8 +156,12 @@ class PasswordVaultStore(
             return@synchronized Result.failure(IllegalArgumentException("未找到对应条目"))
         }
         val cleanDesc = description.trim()
+        val cleanCategory = PasswordVaultValidator.normalizeCategory(category)
         if (!PasswordVaultValidator.isValid(cleanDesc, secret)) {
             return@synchronized Result.failure(IllegalArgumentException("描述或密码格式无效，且描述中不能包含密码明文"))
+        }
+        if (!PasswordVaultValidator.isValidCategory(cleanCategory, secret)) {
+            return@synchronized Result.failure(IllegalArgumentException("分类格式无效（最多 64 字节、不可换行且不能包含密码明文）"))
         }
         val key = ensureMatchKeyLocked()
         val sealedSecret = runCatching { cipher.seal(secret.toByteArray(Charsets.UTF_8)) }
@@ -167,6 +177,7 @@ class PasswordVaultStore(
             encryptedSecret = sealedSecret,
             matchTag = tag,
             updatedAtMs = ts,
+            category = cleanCategory,
         )
         val next = storedEntries.toMutableList()
         next[idx] = updated
@@ -176,6 +187,92 @@ class PasswordVaultStore(
             return@synchronized Result.failure(IllegalStateException("更新密码库失败"))
         }
         Result.success(toMeta(updated))
+    }
+
+    fun importCandidates(
+        candidates: List<ImportedPasswordCandidate>,
+        defaultCategory: String = "",
+    ): Result<VaultBatchImportSummary> = synchronized(lock) {
+        if (!ensureLoadedForWriteLocked()) {
+            return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))
+        }
+        val cleanDefaultCat = PasswordVaultValidator.normalizeCategory(defaultCategory)
+        if (!PasswordVaultValidator.isValidCategory(cleanDefaultCat)) {
+            return@synchronized Result.failure(IllegalArgumentException("默认分类格式无效（最多 64 字节且不可换行）"))
+        }
+        if (candidates.isEmpty()) {
+            return@synchronized Result.success(VaultBatchImportSummary(0, 0, 0, storedEntries.size))
+        }
+
+        val key = ensureMatchKeyLocked()
+        val nextEntries = storedEntries.toMutableList()
+        val dedupeKeys = HashSet<String>(nextEntries.size + candidates.size)
+        for (e in nextEntries) {
+            dedupeKeys.add("${e.description}\u0000${e.matchTag}")
+        }
+
+        var added = 0
+        var duplicates = 0
+        var invalid = 0
+        val ts = nowMs()
+
+        for (raw in candidates) {
+            if (nextEntries.size >= PasswordVaultValidator.MAX_ENTRIES) {
+                invalid += 1
+                continue
+            }
+            val desc = raw.description.trim()
+            val secret = raw.secret
+            val cat = PasswordVaultValidator.normalizeCategory(raw.category).ifEmpty { cleanDefaultCat }
+            if (!PasswordVaultValidator.isValid(desc, secret) || !PasswordVaultValidator.isValidCategory(cat, secret)) {
+                invalid += 1
+                continue
+            }
+            val tag = VaultContentMatcher.contentTag(key, secret)
+            if (tag.isEmpty()) {
+                invalid += 1
+                continue
+            }
+            val dk = "$desc\u0000$tag"
+            if (!dedupeKeys.add(dk)) {
+                duplicates += 1
+                continue
+            }
+            val sealedSecret = runCatching { cipher.seal(secret.toByteArray(Charsets.UTF_8)) }.getOrNull()
+            if (sealedSecret == null) {
+                dedupeKeys.remove(dk)
+                invalid += 1
+                continue
+            }
+            val normalizedHidden = raw.hidden
+            val normalizedPinned = if (normalizedHidden) false else raw.pinned
+            nextEntries.add(
+                StoredEntry(
+                    id = "mv-${UUID.randomUUID().toString().replace("-", "")}",
+                    description = desc,
+                    encryptedSecret = sealedSecret,
+                    matchTag = tag,
+                    createdAtMs = ts,
+                    updatedAtMs = ts,
+                    pinned = normalizedPinned,
+                    hidden = normalizedHidden,
+                    category = cat,
+                ),
+            )
+            added += 1
+        }
+
+        if (added > 0 && !commitLocked(nextEntries, revision + 1L, ts)) {
+            return@synchronized Result.failure(IllegalStateException("写入导入数据失败"))
+        }
+        Result.success(
+            VaultBatchImportSummary(
+                addedCount = added,
+                duplicateCount = duplicates,
+                invalidCount = invalid,
+                totalCount = if (added > 0) storedEntries.size else nextEntries.size,
+            ),
+        )
     }
 
     fun togglePin(id: String): Result<VaultEntryMeta> = synchronized(lock) {
@@ -267,6 +364,7 @@ class PasswordVaultStore(
                     updatedAtMs = entry.updatedAtMs,
                     pinned = entry.pinned,
                     hidden = entry.hidden,
+                    category = entry.category,
                 ),
             )
         }
@@ -298,7 +396,11 @@ class PasswordVaultStore(
         val incomingSecrets = HashMap<String, String>(payload.entries.size)
         for (raw in payload.entries) {
             val desc = raw.description.trim()
-            if (raw.id.isBlank() || !PasswordVaultValidator.isValid(desc, raw.secret)) {
+            val cleanCat = PasswordVaultValidator.normalizeCategory(raw.category)
+            if (raw.id.isBlank() ||
+                !PasswordVaultValidator.isValid(desc, raw.secret) ||
+                !PasswordVaultValidator.isValidCategory(cleanCat, raw.secret)
+            ) {
                 return@synchronized Result.failure(IllegalArgumentException("备份包含非法条目，已取消恢复"))
             }
             val sealedSecret = runCatching { cipher.seal(raw.secret.toByteArray(Charsets.UTF_8)) }
@@ -321,6 +423,7 @@ class PasswordVaultStore(
                     updatedAtMs = ts,
                     pinned = normalizedPinned,
                     hidden = normalizedHidden,
+                    category = cleanCat,
                 ),
             )
             incomingSecrets[raw.id] = raw.secret
@@ -523,5 +626,6 @@ class PasswordVaultStore(
         updatedAtMs = entry.updatedAtMs,
         pinned = entry.pinned,
         hidden = entry.hidden,
+        category = entry.category,
     )
 }

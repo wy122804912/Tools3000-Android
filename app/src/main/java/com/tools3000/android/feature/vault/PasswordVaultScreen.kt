@@ -2,6 +2,7 @@ package com.tools3000.android.feature.vault
 
 import android.app.Activity
 import android.content.Intent
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PushPin
@@ -88,8 +90,11 @@ import com.tools3000.android.theme.ToolsActionChip
 import com.tools3000.android.theme.ToolsCard
 import com.tools3000.android.theme.ToolsPill
 import com.tools3000.android.theme.ToolsTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -102,6 +107,9 @@ private enum class VaultFilter {
     PINNED,
     HIDDEN,
 }
+
+private const val CATEGORY_ALL_KEY = "__t3k_all__"
+private const val CATEGORY_UNCATEGORIZED_KEY = "__t3k_none__"
 
 @Composable
 fun PasswordVaultScreen(
@@ -127,6 +135,7 @@ fun PasswordVaultScreen(
 
     var query by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(VaultFilter.COMMON) }
+    var selectedCategory by remember { mutableStateOf(CATEGORY_ALL_KEY) }
     val revealedSecrets = remember { mutableStateMapOf<String, String>() }
     var showEditDialog by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<VaultEntryMeta?>(null) }
@@ -137,7 +146,58 @@ fun PasswordVaultScreen(
     var remoteBackups by remember { mutableStateOf<List<RemoteVaultBackupInfo>>(emptyList()) }
     var restoreError by remember { mutableStateOf<String?>(null) }
     var restoring by remember { mutableStateOf(false) }
+    var pendingImportResult by remember { mutableStateOf<PasswordImportParseResult?>(null) }
+    var pendingImportFileName by remember { mutableStateOf("") }
     var pendingLegacyAuth by remember { mutableStateOf<Pair<Long, () -> Unit>?>(null) }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val readRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = context.contentResolver
+                    val displayName = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else null
+                            } else {
+                                null
+                            }
+                        }
+                        .orEmpty()
+                    val bytes = cr.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        val limit = PasswordImportParser.MAX_IMPORT_FILE_BYTES + 1
+                        while (out.size() < limit) {
+                            val n = input.read(buf, 0, minOf(buf.size, limit - out.size()))
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("无法读取所选文件")
+                    displayName to bytes
+                }
+            }
+            readRes.onSuccess { (fileName, bytes) ->
+                val parseRes = withContext(Dispatchers.Default) {
+                    PasswordImportParser.parse(bytes, fileName)
+                }
+                bytes.fill(0)
+                parseRes.onSuccess { parsed ->
+                    pendingImportFileName = fileName.ifBlank { "导入文件" }
+                    pendingImportResult = parsed
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "解析导入文件失败", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "读取文件失败", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val legacyAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -222,24 +282,66 @@ fun PasswordVaultScreen(
     val commonCount = remember(entries) { entries.count { !it.hidden } }
     val pinnedCount = remember(entries) { entries.count { it.pinned && !it.hidden } }
     val hiddenCount = remember(entries) { entries.count { it.hidden } }
-    val trimmedQuery = query.trim()
-    val filtered = remember(entries, trimmedQuery, activeFilter) {
-        val byFilter = when (activeFilter) {
+    val hasAnyCategorized = remember(entries) { entries.any { it.category.isNotBlank() } }
+    val quickCategories = remember(entries) {
+        (entries.mapNotNull { it.category.takeIf(String::isNotBlank) } + PasswordVaultValidator.PRESET_CATEGORIES)
+            .distinct()
+    }
+    val categoryScopedEntries = remember(entries, activeFilter) {
+        when (activeFilter) {
             VaultFilter.COMMON -> entries.filter { !it.hidden }
             VaultFilter.PINNED -> entries.filter { it.pinned && !it.hidden }
             VaultFilter.HIDDEN -> entries.filter { it.hidden }
         }
+    }
+    val categoryCounts = remember(categoryScopedEntries) {
+        categoryScopedEntries
+            .filter { it.category.isNotBlank() }
+            .groupingBy { it.category }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+    }
+    val uncategorizedCount = remember(categoryScopedEntries) {
+        categoryScopedEntries.count { it.category.isBlank() }
+    }
+    LaunchedEffect(hasAnyCategorized, categoryCounts, uncategorizedCount) {
+        if (!hasAnyCategorized && selectedCategory != CATEGORY_ALL_KEY) {
+            selectedCategory = CATEGORY_ALL_KEY
+        } else if (
+            selectedCategory != CATEGORY_ALL_KEY &&
+            selectedCategory != CATEGORY_UNCATEGORIZED_KEY &&
+            entries.none { it.category == selectedCategory }
+        ) {
+            selectedCategory = CATEGORY_ALL_KEY
+        }
+    }
+    val trimmedQuery = query.trim()
+    val filtered = remember(categoryScopedEntries, trimmedQuery, selectedCategory) {
+        val byCategory = when (selectedCategory) {
+            CATEGORY_ALL_KEY -> categoryScopedEntries
+            CATEGORY_UNCATEGORIZED_KEY -> categoryScopedEntries.filter { it.category.isBlank() }
+            else -> categoryScopedEntries.filter { it.category == selectedCategory }
+        }
         if (trimmedQuery.isEmpty()) {
-            byFilter
+            byCategory
         } else {
-            byFilter.filter { it.description.contains(trimmedQuery, ignoreCase = true) }
+            byCategory.filter {
+                it.description.contains(trimmedQuery, ignoreCase = true) ||
+                    it.category.contains(trimmedQuery, ignoreCase = true)
+            }
         }
     }
     val hiddenMatchCount = remember(entries, trimmedQuery, activeFilter) {
         if (activeFilter == VaultFilter.HIDDEN || trimmedQuery.isEmpty()) {
             0
         } else {
-            entries.count { it.hidden && it.description.contains(trimmedQuery, ignoreCase = true) }
+            entries.count {
+                it.hidden && (
+                    it.description.contains(trimmedQuery, ignoreCase = true) ||
+                        it.category.contains(trimmedQuery, ignoreCase = true)
+                    )
+            }
         }
     }
     val remainingMinutes = remember(lockStatus.remainingMs) {
@@ -415,6 +517,18 @@ fun PasswordVaultScreen(
                             icon = Icons.Outlined.Restore,
                             onClick = { openRestorePicker() },
                         )
+                        ToolsPill(
+                            label = "文件导入",
+                            icon = Icons.Outlined.FileUpload,
+                            onClick = {
+                                requirePasskey("验证手机通行证以导入密码文件") {
+                                    runCatching { importFileLauncher.launch(arrayOf("*/*")) }
+                                        .onFailure {
+                                            Toast.makeText(context, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -458,7 +572,7 @@ fun PasswordVaultScreen(
                         )
                     },
                     placeholder = {
-                        Text("搜索描述（锁定态不解密密码）", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                        Text("搜索描述或分类（锁定态不解密密码）", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
                     },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = colors.cardBg,
@@ -491,6 +605,33 @@ fun PasswordVaultScreen(
                         selected = activeFilter == VaultFilter.HIDDEN,
                         onClick = { activeFilter = VaultFilter.HIDDEN },
                     )
+                }
+                if (hasAnyCategorized) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ToolsPill(
+                            label = "全部分类",
+                            selected = selectedCategory == CATEGORY_ALL_KEY,
+                            onClick = { selectedCategory = CATEGORY_ALL_KEY },
+                        )
+                        categoryCounts.forEach { (cat, count) ->
+                            ToolsPill(
+                                label = "$cat ($count)",
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                            )
+                        }
+                        if (uncategorizedCount > 0) {
+                            ToolsPill(
+                                label = "未分类 ($uncategorizedCount)",
+                                selected = selectedCategory == CATEGORY_UNCATEGORIZED_KEY,
+                                onClick = { selectedCategory = CATEGORY_UNCATEGORIZED_KEY },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -552,6 +693,9 @@ fun PasswordVaultScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
+                                if (entry.category.isNotBlank()) {
+                                    CodeBadge(text = entry.category, color = colors.accent)
+                                }
                                 if (entry.hidden) {
                                     CodeBadge(text = "已隐藏", color = colors.textMuted)
                                 }
@@ -735,6 +879,7 @@ fun PasswordVaultScreen(
     if (showEditDialog) {
         val target = editingEntry
         var description by remember(target?.id) { mutableStateOf(target?.description.orEmpty()) }
+        var category by remember(target?.id) { mutableStateOf(target?.category.orEmpty()) }
         var secret by remember(target?.id, editingSeedSecret) { mutableStateOf(editingSeedSecret) }
         var showSecret by remember { mutableStateOf(false) }
         var errorText by remember { mutableStateOf<String?>(null) }
@@ -758,6 +903,32 @@ fun PasswordVaultScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
+                        value = category,
+                        onValueChange = {
+                            category = it
+                            errorText = null
+                        },
+                        label = { Text("分类（可选，如工作 / 金融）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        quickCategories.forEach { preset ->
+                            val isSelected = category.trim() == preset
+                            ToolsPill(
+                                label = preset,
+                                selected = isSelected,
+                                onClick = {
+                                    category = if (isSelected) "" else preset
+                                    errorText = null
+                                },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
                         value = secret,
                         onValueChange = {
                             secret = it
@@ -779,7 +950,7 @@ fun PasswordVaultScreen(
                     if (errorText != null) {
                         Text(errorText!!, color = colors.danger, style = MaterialTheme.typography.bodySmall)
                     } else {
-                        Text("描述中请勿包含密码明文，保存后仅以本机 Keystore 密文存放。", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                        Text("描述与分类中请勿包含密码明文，保存后仅以本机 Keystore 密文存放。", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -787,9 +958,9 @@ fun PasswordVaultScreen(
                 TextButton(
                     onClick = {
                         val res = if (target == null) {
-                            vaultStore.add(description, secret)
+                            vaultStore.add(description, secret, category)
                         } else {
-                            vaultStore.update(target.id, description, secret)
+                            vaultStore.update(target.id, description, secret, category)
                         }
                         res.onSuccess { updated ->
                             if (revealedSecrets.containsKey(updated.id)) {
@@ -813,6 +984,154 @@ fun PasswordVaultScreen(
                         editingSeedSecret = ""
                         showEditDialog = false
                     },
+                ) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    pendingImportResult?.let { parsed ->
+        var defaultCategory by remember(parsed) { mutableStateOf("") }
+        var importing by remember(parsed) { mutableStateOf(false) }
+        var importError by remember(parsed) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!importing) pendingImportResult = null },
+            containerColor = colors.cardBg,
+            title = { Text("确认导入密码", color = colors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "$pendingImportFileName · ${parsed.formatLabel}",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "可导入 ${parsed.candidates.size} 条 · 跳过异常 ${parsed.skippedCount} 条",
+                        color = colors.textSecondary,
+                        style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    )
+                    if (parsed.skippedReasons.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            parsed.skippedReasons.forEach { reason ->
+                                Text(
+                                    text = reason,
+                                    color = colors.warning,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = defaultCategory,
+                        onValueChange = {
+                            defaultCategory = it
+                            importError = null
+                        },
+                        label = { Text("默认分类（仅补齐无分类条目）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        quickCategories.forEach { preset ->
+                            val isSelected = defaultCategory.trim() == preset
+                            ToolsPill(
+                                label = preset,
+                                selected = isSelected,
+                                onClick = {
+                                    defaultCategory = if (isSelected) "" else preset
+                                    importError = null
+                                },
+                            )
+                        }
+                    }
+                    if (parsed.candidates.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.secondaryBg, RoundedCornerShape(8.dp))
+                                .border(1.dp, colors.borderHairline, RoundedCornerShape(8.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "预览前 ${minOf(5, parsed.candidates.size)} 条（不显示明文密码）",
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            parsed.candidates.take(5).forEach { cand ->
+                                val catText = cand.category.ifBlank { defaultCategory.trim() }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = cand.description,
+                                        color = colors.textPrimary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (catText.isNotBlank()) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        CodeBadge(text = catText, color = colors.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (importError != null) {
+                        Text(importError!!, color = colors.danger, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text(
+                            text = "导入后请及时删除手机中的原明文 CSV / JSON 文件。",
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !importing && parsed.candidates.isNotEmpty(),
+                    onClick = {
+                        importing = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                vaultStore.importCandidates(parsed.candidates, defaultCategory)
+                            }
+                            importing = false
+                            res.onSuccess { summary ->
+                                pendingImportResult = null
+                                if (summary.addedCount > 0) {
+                                    onAfterVaultMutated()
+                                }
+                                Toast.makeText(
+                                    context,
+                                    "导入完成：新增 ${summary.addedCount} 条，重复 ${summary.duplicateCount} 条，跳过 ${summary.invalidCount} 条；请记得删除原明文文件",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }.onFailure { err ->
+                                importError = err.message ?: "导入失败"
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (importing) "导入中..." else "确认导入", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !importing,
+                    onClick = { pendingImportResult = null },
                 ) {
                     Text("取消", color = colors.textSecondary)
                 }

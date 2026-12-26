@@ -278,5 +278,74 @@ class PasswordVaultStoreTest {
         val legacyMeta = replaceStore.listEntriesMeta().first { it.id == "old-1" }
         assertFalse(legacyMeta.pinned)
         assertFalse(legacyMeta.hidden)
+        assertEquals("", legacyMeta.category)
+    }
+
+    @Test
+    fun categoryCrudValidationAndBackupRoundTrip() {
+        var now = 1_000L
+        val dir = tempFolder.newFolder("vault_cat")
+        val cipher = MemoryTestCipher()
+        val store = PasswordVaultStore(dir, cipher = cipher, nowMs = { now })
+        assertTrue(store.loadIndex())
+
+        // 分类不可包含密码明文或换行
+        assertTrue(store.add("Bad Cat", "MySecret1!", category = "cat-MySecret1!").isFailure)
+        assertTrue(store.add("Bad Cat", "MySecret1!", category = "line1\nline2").isFailure)
+        assertTrue(store.add("Bad Cat", "MySecret1!", category = "a".repeat(65)).isFailure)
+
+        val added = store.add("Corp Mail", "MailSecret1!", category = "  工作  ").getOrThrow()
+        assertEquals("工作", added.category)
+
+        now = 2_000L
+        val updated = store.update(added.id, "Corp Mail", "MailSecret1!", category = "金融").getOrThrow()
+        assertEquals("金融", updated.category)
+
+        val reopened = PasswordVaultStore(dir, cipher = cipher, nowMs = { now })
+        assertTrue(reopened.loadIndex())
+        assertEquals("金融", reopened.listEntriesMeta().first().category)
+
+        val (plainJson, _) = reopened.exportBackupPlainJson("Phone Cat")!!
+        assertTrue(plainJson.contains("\"category\":\"金融\""))
+
+        val restoreDir = tempFolder.newFolder("vault_cat_restore")
+        val restored = PasswordVaultStore(restoreDir, cipher = cipher, nowMs = { 3_000L })
+        assertTrue(restored.loadIndex())
+        restored.importBackupPlainJson(plainJson, VaultRestoreMode.MERGE).getOrThrow()
+        assertEquals("金融", restored.listEntriesMeta().first().category)
+    }
+
+    @Test
+    fun batchImportDeduplicatesAppliesDefaultCategoryAndProtectsSecrets() {
+        val dir = tempFolder.newFolder("vault_batch_import")
+        val store = PasswordVaultStore(dir, cipher = MemoryTestCipher(), nowMs = { 1_000L })
+        assertTrue(store.loadIndex())
+        store.add("Existing", "ExistPass1!", category = "工作").getOrThrow()
+
+        val candidates = listOf(
+            ImportedPasswordCandidate("Existing", "ExistPass1!", category = "工作"), // 重复
+            ImportedPasswordCandidate("New One", "NewPass1!", category = ""), // 补齐默认分类
+            ImportedPasswordCandidate("New Two", "NewPass2!", category = "服务器", pinned = true), // 保留原分类和置顶
+            ImportedPasswordCandidate("Bad", "BadPass!", category = "BadPass!"), // 非法
+        )
+        val summary = store.importCandidates(candidates, defaultCategory = "生活").getOrThrow()
+        assertEquals(2, summary.addedCount)
+        assertEquals(1, summary.duplicateCount)
+        assertEquals(1, summary.invalidCount)
+        assertEquals(3, summary.totalCount)
+
+        val byDesc = store.listEntriesMeta().associateBy { it.description }
+        assertEquals("生活", byDesc["New One"]!!.category)
+        assertEquals("服务器", byDesc["New Two"]!!.category)
+        assertTrue(byDesc["New Two"]!!.pinned)
+        assertTrue(store.isProtectedText("NewPass1!"))
+        assertTrue(store.isProtectedText("NewPass2!"))
+
+        // 全部重复再次导入不应递增 revision
+        val revBefore = store.currentRevision()
+        val second = store.importCandidates(listOf(candidates[0], candidates[1]), defaultCategory = "生活").getOrThrow()
+        assertEquals(0, second.addedCount)
+        assertEquals(2, second.duplicateCount)
+        assertEquals(revBefore, store.currentRevision())
     }
 }
