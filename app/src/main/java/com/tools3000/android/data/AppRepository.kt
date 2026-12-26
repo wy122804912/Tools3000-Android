@@ -10,6 +10,8 @@ import com.tools3000.android.data.db.ToolsDatabase
 import com.tools3000.android.data.db.TransferEntity
 import com.tools3000.android.data.prefs.SettingsDataStore
 import com.tools3000.android.data.prefs.UserSettings
+import com.tools3000.android.sync.DeltaClipInput
+import com.tools3000.android.sync.mergeDeltaClipboardEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -66,6 +68,34 @@ class AppRepository(
             enqueueClipboard(saved)
         }
         return saved
+    }
+
+    suspend fun mergeRemoteDeltaClipboard(
+        rawText: String,
+        sourceDevice: String,
+        remoteUpdatedAtMs: Long,
+        remotePinned: Boolean = false,
+        remoteNote: String = "",
+    ): Boolean {
+        val text = rawText.trimEnd()
+        if (text.isBlank()) return false
+        val hash = HashUtils.sha256Hex(text)
+        val kind = if (HashUtils.isHexColor(text)) "color" else "text"
+        val existing = db.clipboardDao().findByHash(hash)
+        val merged = mergeDeltaClipboardEntity(
+            existing = existing,
+            input = DeltaClipInput(
+                text = text,
+                sourceDevice = sourceDevice,
+                updatedAtMs = remoteUpdatedAtMs,
+                pinned = remotePinned,
+                note = remoteNote.trim(),
+            ),
+            contentHash = hash,
+            kind = kind,
+        ) ?: return false
+        db.clipboardDao().upsert(merged)
+        return true
     }
 
     suspend fun enqueueClipboard(item: ClipboardEntity) {

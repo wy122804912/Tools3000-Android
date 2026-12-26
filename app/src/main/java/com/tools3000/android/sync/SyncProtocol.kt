@@ -1,9 +1,71 @@
 package com.tools3000.android.sync
 
+import com.tools3000.android.data.db.ClipboardEntity
 import com.tools3000.android.data.db.PairedDeviceEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+internal data class DeltaClipInput(
+    val text: String,
+    val sourceDevice: String,
+    val updatedAtMs: Long,
+    val pinned: Boolean,
+    val note: String,
+)
+
+internal fun normalizeRemoteTimestampMs(rawTs: Long?, fallbackMs: Long): Long {
+    if (rawTs == null || rawTs <= 0L) return fallbackMs
+    // 兼容 10~11 位秒级 Unix 时间戳，统一归一化为毫秒
+    return if (rawTs in 1_000_000_000L..99_999_999_999L) rawTs * 1000L else rawTs
+}
+
+internal fun mergeDeltaClipboardEntity(
+    existing: ClipboardEntity?,
+    input: DeltaClipInput,
+    contentHash: String,
+    kind: String,
+): ClipboardEntity? {
+    if (existing == null) {
+        return ClipboardEntity(
+            kind = kind,
+            text = input.text,
+            contentHash = contentHash,
+            pinned = input.pinned,
+            note = input.note,
+            sourceDevice = input.sourceDevice,
+            updatedAtMs = input.updatedAtMs,
+            deleted = false,
+        )
+    }
+
+    if (existing.deleted) {
+        // 本地已删除条目仅在远端存在更新的复制时间时才允许恢复，防止重连复活旧数据
+        if (input.updatedAtMs <= existing.updatedAtMs) return null
+        return existing.copy(
+            kind = kind,
+            text = input.text,
+            pinned = existing.pinned || input.pinned,
+            note = if (existing.note.isBlank() && input.note.isNotBlank()) input.note else existing.note,
+            sourceDevice = input.sourceDevice,
+            updatedAtMs = input.updatedAtMs,
+            deleted = false,
+        )
+    }
+
+    val newerRemote = input.updatedAtMs > existing.updatedAtMs
+    val mergedPinned = existing.pinned || input.pinned
+    val mergedNote = if (existing.note.isBlank() && input.note.isNotBlank()) input.note else existing.note
+    if (!newerRemote && mergedPinned == existing.pinned && mergedNote == existing.note) {
+        return null
+    }
+    return existing.copy(
+        kind = kind,
+        pinned = mergedPinned,
+        note = mergedNote,
+        updatedAtMs = if (newerRemote) input.updatedAtMs else existing.updatedAtMs,
+    )
+}
 
 enum class RemoteAction(
     val wireId: String,

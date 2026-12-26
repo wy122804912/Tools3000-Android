@@ -664,10 +664,22 @@ class SyncEngine(
                             val payload = obj["payload"] as? JsonObject ?: return
                             val clipText = payload["text"]?.jsonPrimitive?.content.orEmpty()
                             if (clipText.isBlank()) return
+                            val pinned = payload["pinned"]?.jsonPrimitive?.booleanOrNull ?: false
+                            val note = payload["note"]?.jsonPrimitive?.content.orEmpty()
+                            val rawTs = payload["updatedAtMs"]?.jsonPrimitive?.longOrNull
+                            val tsMs = normalizeRemoteTimestampMs(rawTs, System.currentTimeMillis())
                             val hash = HashUtils.sha256Hex(clipText)
                             scope.launch {
-                                repository.saveClipboardText(clipText, sourceDevice = originName, enqueueSend = false)
-                                _incomingEvents.tryEmit(IncomingClipEvent(clipText, originName, hash))
+                                val changed = repository.mergeRemoteDeltaClipboard(
+                                    rawText = clipText,
+                                    sourceDevice = originName,
+                                    remoteUpdatedAtMs = tsMs,
+                                    remotePinned = pinned,
+                                    remoteNote = note,
+                                )
+                                if (changed) {
+                                    _incomingEvents.tryEmit(IncomingClipEvent(clipText, originName, hash))
+                                }
                             }
                         }
                         "file.offer" -> {
@@ -762,13 +774,23 @@ class SyncEngine(
                 val envText = resp.body?.string() ?: return@use
                 val plain = LanCrypto.decryptEnvelope(envText, sessionKey).getOrNull() ?: return@use
                 val root = json.parseToJsonElement(plain) as? JsonObject ?: return@use
+                val serverTimeMs = root["serverTimeMs"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
                 val items = root["items"] as? JsonArray ?: return@use
-                for (el in items) {
-                    val obj = el as? JsonObject ?: continue
+                items.forEachIndexed { idx, el ->
+                    val obj = el as? JsonObject ?: return@forEachIndexed
                     val text = obj["text"]?.jsonPrimitive?.content.orEmpty()
-                    if (text.isNotBlank()) {
-                        repository.saveClipboardText(text, sourceDevice = deviceName, enqueueSend = false)
-                    }
+                    if (text.isBlank()) return@forEachIndexed
+                    val pinned = obj["pinned"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val note = obj["note"]?.jsonPrimitive?.content.orEmpty()
+                    val rawTs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
+                    val tsMs = normalizeRemoteTimestampMs(rawTs, serverTimeMs - idx * 1000L)
+                    repository.mergeRemoteDeltaClipboard(
+                        rawText = text,
+                        sourceDevice = deviceName,
+                        remoteUpdatedAtMs = tsMs,
+                        remotePinned = pinned,
+                        remoteNote = note,
+                    )
                 }
             }
         }
