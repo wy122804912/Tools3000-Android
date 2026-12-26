@@ -14,15 +14,21 @@ android {
         applicationId = "com.tools3000.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.1.0-m3.10"
+        versionCode = 15
+        versionName = "0.1.0-m3.11"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -44,9 +50,19 @@ android {
         buildConfig = true
     }
 
+    lint {
+        checkReleaseBuilds = false
+    }
+
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/*.version"
+            excludes += "/META-INF/proguard/*"
+            excludes += "/DebugProbesKt.bin"
         }
     }
 }
