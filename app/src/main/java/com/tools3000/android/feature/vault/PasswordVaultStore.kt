@@ -47,7 +47,10 @@ class PasswordVaultStore(
         val stagedAtMs: Long,
     )
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val lock = Any()
     private val vaultFile = File(vaultDir, "passwords.vault")
     private val pendingBackupFile = File(vaultDir, "pending_backup.seal")

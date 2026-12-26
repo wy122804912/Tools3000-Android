@@ -124,6 +124,13 @@ class PasswordVaultStoreTest {
         val srcDir = tempFolder.newFolder("vault_src")
         val src = PasswordVaultStore(srcDir, cipher = MemoryTestCipher(), nowMs = { now })
         assertTrue(src.loadIndex())
+        // 空库导出也必须显式包含 version、revision、entries 默认字段，兼容桌面端校验
+        val emptyExport = src.exportBackupPlainJson("Phone A")
+        assertNotNull(emptyExport)
+        assertTrue(emptyExport!!.first.contains("\"version\":1"))
+        assertTrue(emptyExport.first.contains("\"revision\":0"))
+        assertTrue(emptyExport.first.contains("\"entries\":[]"))
+
         src.add("Site A", "Secret-A").getOrThrow()
         now = 2_000L
         src.add("Site B", "Secret-B").getOrThrow()
@@ -132,6 +139,9 @@ class PasswordVaultStoreTest {
         assertNotNull(exported)
         val (plainJson, rev) = exported!!
         assertEquals(2L, rev)
+        assertTrue(plainJson.contains("\"version\":1"))
+        assertTrue(plainJson.contains("\"revision\":2"))
+        assertTrue(plainJson.contains("\"entries\":["))
 
         // 暂存离线待传备份
         assertTrue(src.stagePendingBackup(plainJson, rev))
