@@ -7,6 +7,8 @@ data class VaultEntryMeta(
     val description: String,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    val pinned: Boolean = false,
+    val hidden: Boolean = false,
 )
 
 @Serializable
@@ -16,6 +18,8 @@ data class VaultBackupEntry(
     val secret: String,
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+    val pinned: Boolean = false,
+    val hidden: Boolean = false,
 )
 
 @Serializable

@@ -175,4 +175,108 @@ class PasswordVaultStoreTest {
         assertTrue(dst.isProtectedText("Secret-B"))
         assertFalse(dst.isProtectedText("Secret-C"))
     }
+
+    @Test
+    fun pinAndHiddenOrderingMutuallyExclusiveAndProtectionKept() {
+        var now = 1_000L
+        val dir = tempFolder.newFolder("vault_pin_hide")
+        val cipher = MemoryTestCipher()
+        val store = PasswordVaultStore(dir, cipher = cipher, nowMs = { now })
+        assertTrue(store.loadIndex())
+
+        val e1 = store.add("Old Common", "Secret-1").getOrThrow()
+        now = 2_000L
+        val e2 = store.add("Mid Common", "Secret-2").getOrThrow()
+        now = 3_000L
+        val e3 = store.add("New Common", "Secret-3").getOrThrow()
+        assertEquals(listOf(e3.id, e2.id, e1.id), store.listEntriesMeta().map { it.id })
+
+        // 置顶旧条目应排到最前
+        now = 4_000L
+        val pinned = store.togglePin(e1.id).getOrThrow()
+        assertTrue(pinned.pinned)
+        assertFalse(pinned.hidden)
+        assertEquals(listOf(e1.id, e3.id, e2.id), store.listEntriesMeta().map { it.id })
+
+        // 隐藏已置顶条目会自动取消置顶、排到最后，且防泄露过滤依然生效
+        now = 5_000L
+        val hidden = store.toggleHidden(e1.id).getOrThrow()
+        assertTrue(hidden.hidden)
+        assertFalse(hidden.pinned)
+        assertEquals(listOf(e3.id, e2.id, e1.id), store.listEntriesMeta().map { it.id })
+        assertTrue(store.isProtectedText("Secret-1"))
+
+        // 对已隐藏条目置顶会自动取消隐藏并排回最前
+        now = 6_000L
+        val repinned = store.togglePin(e1.id).getOrThrow()
+        assertTrue(repinned.pinned)
+        assertFalse(repinned.hidden)
+        assertEquals(listOf(e1.id, e3.id, e2.id), store.listEntriesMeta().map { it.id })
+
+        // 再次隐藏 e2 并验证重启持久化保留状态
+        now = 7_000L
+        store.toggleHidden(e2.id).getOrThrow()
+        val reopened = PasswordVaultStore(dir, cipher = cipher, nowMs = { now })
+        assertTrue(reopened.loadIndex())
+        val metas = reopened.listEntriesMeta()
+        assertEquals(listOf(e1.id, e3.id, e2.id), metas.map { it.id })
+        assertTrue(metas[0].pinned && !metas[0].hidden)
+        assertTrue(!metas[1].pinned && !metas[1].hidden)
+        assertTrue(!metas[2].pinned && metas[2].hidden)
+        assertTrue(reopened.isProtectedText("Secret-2"))
+    }
+
+    @Test
+    fun backupExportAndRestorePreservesPinnedHiddenAndLegacyCompat() {
+        var now = 1_000L
+        val srcDir = tempFolder.newFolder("vault_bak_flags_src")
+        val src = PasswordVaultStore(srcDir, cipher = MemoryTestCipher(), nowMs = { now })
+        assertTrue(src.loadIndex())
+
+        val ePin = src.add("Pinned Item", "Sec-Pin").getOrThrow()
+        now = 2_000L
+        val eHide = src.add("Hidden Item", "Sec-Hide").getOrThrow()
+        now = 3_000L
+        src.togglePin(ePin.id).getOrThrow()
+        now = 4_000L
+        src.toggleHidden(eHide.id).getOrThrow()
+
+        val (plainJson, _) = src.exportBackupPlainJson("Phone Flag")!!
+        assertTrue(plainJson.contains("\"pinned\":true"))
+        assertTrue(plainJson.contains("\"hidden\":true"))
+
+        // MERGE 恢复保留 pinned / hidden
+        val mergeDir = tempFolder.newFolder("vault_bak_flags_merge")
+        val mergeStore = PasswordVaultStore(mergeDir, cipher = MemoryTestCipher(), nowMs = { 5_000L })
+        assertTrue(mergeStore.loadIndex())
+        mergeStore.importBackupPlainJson(plainJson, VaultRestoreMode.MERGE).getOrThrow()
+        val mergedByDesc = mergeStore.listEntriesMeta().associateBy { it.description }
+        assertTrue(mergedByDesc["Pinned Item"]!!.pinned)
+        assertTrue(mergedByDesc["Hidden Item"]!!.hidden)
+
+        // REPLACE 恢复保留 pinned / hidden 且旧版无 pinned/hidden 字段的备份 JSON 可兼容导入
+        val legacyJson = """
+            {
+              "version": 1,
+              "deviceName": "Legacy Phone",
+              "revision": 10,
+              "updatedAtMs": 6000,
+              "entries": [
+                {"id": "old-1", "description": "Legacy Entry", "secret": "Old-Sec", "createdAtMs": 1000, "updatedAtMs": 2000}
+              ]
+            }
+        """.trimIndent()
+        val replaceDir = tempFolder.newFolder("vault_bak_flags_replace")
+        val replaceStore = PasswordVaultStore(replaceDir, cipher = MemoryTestCipher(), nowMs = { 7_000L })
+        assertTrue(replaceStore.loadIndex())
+        replaceStore.importBackupPlainJson(plainJson, VaultRestoreMode.REPLACE).getOrThrow()
+        val replacedByDesc = replaceStore.listEntriesMeta().associateBy { it.description }
+        assertTrue(replacedByDesc["Pinned Item"]!!.pinned)
+        assertTrue(replacedByDesc["Hidden Item"]!!.hidden)
+
+        replaceStore.importBackupPlainJson(legacyJson, VaultRestoreMode.MERGE).getOrThrow()
+        val legacyMeta = replaceStore.listEntriesMeta().first { it.id == "old-1" }
+        assertFalse(legacyMeta.pinned)
+        assertFalse(legacyMeta.hidden)
+    }
 }

@@ -29,6 +29,8 @@ class PasswordVaultStore(
         val matchTag: String,
         val createdAtMs: Long,
         val updatedAtMs: Long,
+        val pinned: Boolean = false,
+        val hidden: Boolean = false,
     )
 
     @Serializable
@@ -176,6 +178,56 @@ class PasswordVaultStore(
         Result.success(toMeta(updated))
     }
 
+    fun togglePin(id: String): Result<VaultEntryMeta> = synchronized(lock) {
+        if (!ensureLoadedForWriteLocked()) {
+            return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))
+        }
+        val idx = storedEntries.indexOfFirst { it.id == id }
+        if (idx < 0) {
+            return@synchronized Result.failure(IllegalArgumentException("未找到对应条目"))
+        }
+        val existing = storedEntries[idx]
+        val nextPinned = !existing.pinned
+        val ts = nowMs()
+        val updated = existing.copy(
+            pinned = nextPinned,
+            hidden = if (nextPinned) false else existing.hidden,
+            updatedAtMs = ts,
+        )
+        val next = storedEntries.toMutableList()
+        next[idx] = updated
+        val sorted = sortEntries(next)
+        if (!commitLocked(sorted, revision + 1L, ts)) {
+            return@synchronized Result.failure(IllegalStateException("更新置顶状态失败"))
+        }
+        Result.success(toMeta(updated))
+    }
+
+    fun toggleHidden(id: String): Result<VaultEntryMeta> = synchronized(lock) {
+        if (!ensureLoadedForWriteLocked()) {
+            return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))
+        }
+        val idx = storedEntries.indexOfFirst { it.id == id }
+        if (idx < 0) {
+            return@synchronized Result.failure(IllegalArgumentException("未找到对应条目"))
+        }
+        val existing = storedEntries[idx]
+        val nextHidden = !existing.hidden
+        val ts = nowMs()
+        val updated = existing.copy(
+            hidden = nextHidden,
+            pinned = if (nextHidden) false else existing.pinned,
+            updatedAtMs = ts,
+        )
+        val next = storedEntries.toMutableList()
+        next[idx] = updated
+        val sorted = sortEntries(next)
+        if (!commitLocked(sorted, revision + 1L, ts)) {
+            return@synchronized Result.failure(IllegalStateException("更新隐藏状态失败"))
+        }
+        Result.success(toMeta(updated))
+    }
+
     fun remove(id: String): Boolean = synchronized(lock) {
         if (!ensureLoadedForWriteLocked()) return@synchronized false
         val next = storedEntries.filterNot { it.id == id }
@@ -213,6 +265,8 @@ class PasswordVaultStore(
                     secret = secret,
                     createdAtMs = entry.createdAtMs,
                     updatedAtMs = entry.updatedAtMs,
+                    pinned = entry.pinned,
+                    hidden = entry.hidden,
                 ),
             )
         }
@@ -255,6 +309,8 @@ class PasswordVaultStore(
             }
             val ts = if (raw.updatedAtMs > 0L) raw.updatedAtMs else nowMs()
             val created = if (raw.createdAtMs > 0L) raw.createdAtMs else ts
+            val normalizedHidden = raw.hidden
+            val normalizedPinned = if (normalizedHidden) false else raw.pinned
             incomingStored.add(
                 StoredEntry(
                     id = raw.id,
@@ -263,6 +319,8 @@ class PasswordVaultStore(
                     matchTag = tag,
                     createdAtMs = created,
                     updatedAtMs = ts,
+                    pinned = normalizedPinned,
+                    hidden = normalizedHidden,
                 ),
             )
             incomingSecrets[raw.id] = raw.secret
@@ -373,7 +431,7 @@ class PasswordVaultStore(
             revision = env.revision.coerceAtLeast(0L)
             lastUpdatedAtMs = env.updatedAtMs.coerceAtLeast(0L)
             matchKey = env.matchKey
-            storedEntries = env.entries.toMutableList()
+            storedEntries = sortEntries(env.entries).toMutableList()
             tagSet = storedEntries.map { it.matchTag }.filter { it.isNotEmpty() }.toSet()
             loaded = true
             corrupted = false
@@ -402,12 +460,13 @@ class PasswordVaultStore(
     }
 
     private fun commitLocked(nextEntries: List<StoredEntry>, nextRevision: Long, ts: Long): Boolean {
+        val sortedEntries = sortEntries(nextEntries)
         val env = StoredEnvelope(
             version = 1,
             revision = nextRevision,
             updatedAtMs = ts,
             matchKey = ensureMatchKeyLocked(),
-            entries = nextEntries,
+            entries = sortedEntries,
         )
         val plain = json.encodeToString(env).toByteArray(Charsets.UTF_8)
         val ok = runCatching {
@@ -416,7 +475,7 @@ class PasswordVaultStore(
         }.getOrDefault(false)
         plain.fill(0)
         if (!ok) return false
-        storedEntries = nextEntries.toMutableList()
+        storedEntries = sortedEntries.toMutableList()
         revision = nextRevision
         lastUpdatedAtMs = ts
         tagSet = storedEntries.map { it.matchTag }.filter { it.isNotEmpty() }.toSet()
@@ -450,10 +509,19 @@ class PasswordVaultStore(
         _hasPendingBackup.value = pendingBackupFile.exists()
     }
 
+    private fun sortEntries(entries: List<StoredEntry>): List<StoredEntry> =
+        entries.sortedWith(
+            compareBy<StoredEntry> { it.hidden }
+                .thenByDescending { it.pinned }
+                .thenByDescending { it.updatedAtMs },
+        )
+
     private fun toMeta(entry: StoredEntry) = VaultEntryMeta(
         id = entry.id,
         description = entry.description,
         createdAtMs = entry.createdAtMs,
         updatedAtMs = entry.updatedAtMs,
+        pinned = entry.pinned,
+        hidden = entry.hidden,
     )
 }

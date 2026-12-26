@@ -29,16 +29,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +97,12 @@ import kotlin.math.ceil
 
 private val vaultTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
+private enum class VaultFilter {
+    COMMON,
+    PINNED,
+    HIDDEN,
+}
+
 @Composable
 fun PasswordVaultScreen(
     vaultStore: PasswordVaultStore,
@@ -116,6 +126,7 @@ fun PasswordVaultScreen(
     val hasPendingBackup by vaultStore.hasPendingBackupFlow.collectAsState()
 
     var query by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(VaultFilter.COMMON) }
     val revealedSecrets = remember { mutableStateMapOf<String, String>() }
     var showEditDialog by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<VaultEntryMeta?>(null) }
@@ -208,9 +219,28 @@ fun PasswordVaultScreen(
         )
     }
 
-    val filtered = remember(entries, query) {
-        val q = query.trim()
-        if (q.isEmpty()) entries else entries.filter { it.description.contains(q, ignoreCase = true) }
+    val commonCount = remember(entries) { entries.count { !it.hidden } }
+    val pinnedCount = remember(entries) { entries.count { it.pinned && !it.hidden } }
+    val hiddenCount = remember(entries) { entries.count { it.hidden } }
+    val trimmedQuery = query.trim()
+    val filtered = remember(entries, trimmedQuery, activeFilter) {
+        val byFilter = when (activeFilter) {
+            VaultFilter.COMMON -> entries.filter { !it.hidden }
+            VaultFilter.PINNED -> entries.filter { it.pinned && !it.hidden }
+            VaultFilter.HIDDEN -> entries.filter { it.hidden }
+        }
+        if (trimmedQuery.isEmpty()) {
+            byFilter
+        } else {
+            byFilter.filter { it.description.contains(trimmedQuery, ignoreCase = true) }
+        }
+    }
+    val hiddenMatchCount = remember(entries, trimmedQuery, activeFilter) {
+        if (activeFilter == VaultFilter.HIDDEN || trimmedQuery.isEmpty()) {
+            0
+        } else {
+            entries.count { it.hidden && it.description.contains(trimmedQuery, ignoreCase = true) }
+        }
     }
     val remainingMinutes = remember(lockStatus.remainingMs) {
         if (lockStatus.remainingMs <= 0L) 0 else ceil(lockStatus.remainingMs / 60_000.0).toInt()
@@ -392,7 +422,11 @@ fun PasswordVaultScreen(
             item {
                 Spacer(modifier = Modifier.height(2.dp))
                 SectionHeader(
-                    title = "手机本地密码（共 ${entries.size} 条）",
+                    title = if (hiddenCount > 0) {
+                        "手机本地密码（常用 $commonCount · 已隐藏 $hiddenCount）"
+                    } else {
+                        "手机本地密码（共 ${entries.size} 条）"
+                    },
                     trailing = {
                         ToolsPill(
                             label = "新建密码",
@@ -435,14 +469,50 @@ fun PasswordVaultScreen(
                         unfocusedTextColor = colors.textPrimary,
                     ),
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ToolsPill(
+                        label = "常用 ($commonCount)",
+                        selected = activeFilter == VaultFilter.COMMON,
+                        onClick = { activeFilter = VaultFilter.COMMON },
+                    )
+                    ToolsPill(
+                        label = "置顶 ($pinnedCount)",
+                        icon = Icons.Rounded.PushPin,
+                        selected = activeFilter == VaultFilter.PINNED,
+                        onClick = { activeFilter = VaultFilter.PINNED },
+                    )
+                    ToolsPill(
+                        label = "已隐藏 ($hiddenCount)",
+                        icon = Icons.Outlined.Archive,
+                        selected = activeFilter == VaultFilter.HIDDEN,
+                        onClick = { activeFilter = VaultFilter.HIDDEN },
+                    )
+                }
             }
 
             if (filtered.isEmpty()) {
                 item {
+                    val emptyTitle = when {
+                        entries.isEmpty() -> "暂无手机密码记录"
+                        trimmedQuery.isNotEmpty() -> "当前筛选未匹配到记录"
+                        activeFilter == VaultFilter.PINNED -> "暂无置顶密码"
+                        activeFilter == VaultFilter.HIDDEN -> "暂无已隐藏密码"
+                        else -> "暂无常用密码"
+                    }
+                    val emptySubtitle = when {
+                        entries.isEmpty() -> "手机密码库与电脑密码库相互独立。点击「新建密码」添加，查看时需验证手机通行证。"
+                        activeFilter == VaultFilter.PINNED -> "点击任意常用密码卡片上的「置顶」，即可固定在列表顶部。"
+                        activeFilter == VaultFilter.HIDDEN -> "不常用的密码可点击「隐藏条目」收纳到这里，仍受剪贴板防泄露保护。"
+                        else -> "可切换到「已隐藏」查看已收纳的密码，或点击「新建密码」添加。"
+                    }
                     EmptyStateCard(
                         icon = Icons.Outlined.Lock,
-                        title = if (entries.isEmpty()) "暂无手机密码记录" else "未匹配到记录",
-                        subtitle = "手机密码库与电脑密码库相互独立。点击「新建密码」添加，查看时需验证手机通行证。",
+                        title = emptyTitle,
+                        subtitle = emptySubtitle,
                     )
                 }
             } else {
@@ -454,21 +524,38 @@ fun PasswordVaultScreen(
                             .format(vaultTimeFmt)
                     }
                     ToolsCard(
-                        borderColor = if (revealed != null) colors.accent.copy(alpha = 0.55f) else colors.borderHairline,
+                        borderColor = if (revealed != null || entry.pinned) colors.accent.copy(alpha = 0.55f) else colors.borderHairline,
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = entry.description,
-                                color = colors.textPrimary,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
                                 modifier = Modifier.weight(1f),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (entry.pinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "已置顶",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = entry.description,
+                                    color = colors.textPrimary,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (entry.hidden) {
+                                    CodeBadge(text = "已隐藏", color = colors.textMuted)
+                                }
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = timeText,
@@ -508,7 +595,7 @@ fun PasswordVaultScreen(
                         ) {
                             ToolsActionChip(
                                 icon = if (revealed != null) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                label = if (revealed != null) "隐藏" else "查看",
+                                label = if (revealed != null) "收起" else "查看",
                                 tint = colors.accent,
                                 onClick = {
                                     if (revealed != null) {
@@ -541,6 +628,52 @@ fun PasswordVaultScreen(
                                 },
                             )
                             ToolsActionChip(
+                                icon = if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                label = if (entry.pinned) "取消置顶" else "置顶",
+                                tint = if (entry.pinned) colors.accent else colors.textSecondary,
+                                onClick = {
+                                    val actionLabel = if (entry.pinned) "取消置顶" else "置顶"
+                                    requirePasskey("${actionLabel}「${entry.description}」") {
+                                        vaultStore.togglePin(entry.id)
+                                            .onSuccess { updated ->
+                                                onAfterVaultMutated()
+                                                Toast.makeText(
+                                                    context,
+                                                    if (updated.pinned) "已置顶" else "已取消置顶",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "操作失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                },
+                            )
+                            ToolsActionChip(
+                                icon = if (entry.hidden) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                label = if (entry.hidden) "恢复常用" else "隐藏条目",
+                                onClick = {
+                                    val actionLabel = if (entry.hidden) "恢复常用" else "隐藏"
+                                    requirePasskey("${actionLabel}「${entry.description}」") {
+                                        vaultStore.toggleHidden(entry.id)
+                                            .onSuccess { updated ->
+                                                if (updated.hidden) {
+                                                    revealedSecrets.remove(entry.id)
+                                                }
+                                                onAfterVaultMutated()
+                                                Toast.makeText(
+                                                    context,
+                                                    if (updated.hidden) "已移入已隐藏（仍受防泄露保护）" else "已恢复到常用列表",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "操作失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                },
+                            )
+                            ToolsActionChip(
                                 icon = Icons.Outlined.Edit,
                                 label = "编辑",
                                 onClick = {
@@ -565,6 +698,32 @@ fun PasswordVaultScreen(
                                         deletingEntry = entry
                                     }
                                 },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (hiddenMatchCount > 0) {
+                item {
+                    ToolsCard(
+                        borderColor = colors.accent.copy(alpha = 0.4f),
+                        onClick = { activeFilter = VaultFilter.HIDDEN },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "另有 $hiddenMatchCount 条已隐藏密码匹配当前搜索",
+                                color = colors.textSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "点击查看",
+                                color = colors.accent,
+                                style = MaterialTheme.typography.labelLarge,
                             )
                         }
                     }
