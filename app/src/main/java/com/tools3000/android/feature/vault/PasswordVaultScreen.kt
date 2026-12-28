@@ -141,6 +141,7 @@ fun PasswordVaultScreen(
     var editingEntry by remember { mutableStateOf<VaultEntryMeta?>(null) }
     var editingSeedSecret by remember { mutableStateOf("") }
     var deletingEntry by remember { mutableStateOf<VaultEntryMeta?>(null) }
+    var showPortableBackup by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
     var loadingBackups by remember { mutableStateOf(false) }
     var remoteBackups by remember { mutableStateOf<List<RemoteVaultBackupInfo>>(emptyList()) }
@@ -237,8 +238,8 @@ fun PasswordVaultScreen(
         }
     }
 
-    fun requirePasskey(reason: String, onVerified: () -> Unit) {
-        if (vaultAccess.isActive()) {
+    fun requirePasskey(reason: String, fresh: Boolean = false, onVerified: () -> Unit) {
+        if (!fresh && vaultAccess.isActive()) {
             onVerified()
             return
         }
@@ -506,6 +507,11 @@ fun PasswordVaultScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        ToolsPill(
+                            label = "加密文件备份",
+                            icon = Icons.Outlined.Backup,
+                            onClick = { showPortableBackup = true },
+                        )
                         ToolsPill(
                             label = "立即备份到电脑",
                             icon = Icons.Outlined.Backup,
@@ -1168,6 +1174,17 @@ fun PasswordVaultScreen(
                     Text("取消", color = colors.textSecondary)
                 }
             },
+        )
+    }
+
+    if (showPortableBackup) {
+        PortableBackupDialog(
+            verify = { reason, verified -> requirePasskey(reason, fresh = true, onVerified = verified) },
+            onRestored = {
+                revealedSecrets.clear()
+                onAfterVaultMutated()
+            },
+            onDismiss = { showPortableBackup = false },
         )
     }
 

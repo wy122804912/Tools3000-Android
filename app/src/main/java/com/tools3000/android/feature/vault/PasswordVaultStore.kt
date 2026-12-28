@@ -432,7 +432,23 @@ class PasswordVaultStore(
         val nextEntries: MutableList<StoredEntry>
         var added = 0
         var updated = 0
-        if (mode == VaultRestoreMode.REPLACE) {
+        if (mode == VaultRestoreMode.ADD_ONLY) {
+            nextEntries = storedEntries.toMutableList()
+            val ids = storedEntries.mapTo(HashSet()) { it.id }
+            val seen = storedEntries.mapTo(HashSet()) { Triple(it.description, it.matchTag, it.category) }
+            for (entry in incomingStored) {
+                if (!seen.add(Triple(entry.description, entry.matchTag, entry.category))) continue
+                val id = if (ids.add(entry.id)) entry.id else UUID.randomUUID().toString().also { ids.add(it) }
+                nextEntries.add(entry.copy(id = id))
+                added++
+            }
+            if (added == 0) {
+                return@synchronized Result.success(VaultRestoreSummary(0, 0, storedEntries.size))
+            }
+            if (nextEntries.size > PasswordVaultValidator.MAX_ENTRIES) {
+                return@synchronized Result.failure(IllegalArgumentException("合并后条目超限"))
+            }
+        } else if (mode == VaultRestoreMode.REPLACE) {
             nextEntries = incomingStored
             added = incomingStored.size
         } else {
@@ -463,7 +479,7 @@ class PasswordVaultStore(
             nextEntries.sortByDescending { it.updatedAtMs }
         }
 
-        val nextRev = maxOf(revision, payload.revision) + 1L
+        val nextRev = if (mode == VaultRestoreMode.ADD_ONLY) revision + 1L else maxOf(revision, payload.revision) + 1L
         val ts = nowMs()
         if (!commitLocked(nextEntries, nextRev, ts)) {
             return@synchronized Result.failure(IllegalStateException("写入恢复数据失败"))

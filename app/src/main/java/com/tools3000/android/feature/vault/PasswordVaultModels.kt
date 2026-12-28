@@ -49,6 +49,7 @@ data class VaultBatchImportSummary(
 )
 
 enum class VaultRestoreMode {
+    ADD_ONLY,
     MERGE,
     REPLACE,
 }
