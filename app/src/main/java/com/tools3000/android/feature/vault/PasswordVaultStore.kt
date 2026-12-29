@@ -147,6 +147,44 @@ class PasswordVaultStore(
         Result.success(toMeta(entry))
     }
 
+    fun updateMetadata(id: String, description: String, category: String): Result<VaultEntryMeta> = synchronized(lock) {
+        if (!ensureLoadedForWriteLocked()) {
+            return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))
+        }
+        val idx = storedEntries.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized Result.failure(IllegalArgumentException("未找到对应条目"))
+        val existing = storedEntries[idx]
+        val clean = description.trim()
+        val cleanCategory = PasswordVaultValidator.normalizeCategory(category)
+        if (clean == existing.description && cleanCategory == existing.category) {
+            return@synchronized Result.success(toMeta(existing))
+        }
+
+        // 仅在库内校验描述和分类，不把密码交给界面，也不重新加密原条目。
+        val secret = revealSecret(id)
+            ?: return@synchronized Result.failure(IllegalStateException("无法验证条目，未保存修改"))
+        if ('\u0000' in clean || !PasswordVaultValidator.isValid(clean, secret)) {
+            return@synchronized Result.failure(IllegalArgumentException("描述不能为空、换行或包含密码，最多 512 字节"))
+        }
+        if (!PasswordVaultValidator.isValidCategory(cleanCategory, secret)) {
+            return@synchronized Result.failure(IllegalArgumentException("分类不可换行或包含密码，最多 64 字节"))
+        }
+        if (clean != existing.description && storedEntries.any {
+                it.id != id && it.description == clean && it.matchTag == existing.matchTag
+            }
+        ) {
+            return@synchronized Result.failure(IllegalArgumentException("相同描述和密码的条目已存在"))
+        }
+        val ts = nowMs()
+        val updated = existing.copy(description = clean, category = cleanCategory, updatedAtMs = ts)
+        val next = storedEntries.toMutableList()
+        next[idx] = updated
+        if (!commitLocked(next, revision + 1L, ts)) {
+            return@synchronized Result.failure(IllegalStateException("修改条目失败"))
+        }
+        Result.success(toMeta(updated))
+    }
+
     fun update(id: String, description: String, secret: String, category: String = ""): Result<VaultEntryMeta> = synchronized(lock) {
         if (!ensureLoadedForWriteLocked()) {
             return@synchronized Result.failure(IllegalStateException("密码库文件异常，已阻止写入以防数据覆盖"))

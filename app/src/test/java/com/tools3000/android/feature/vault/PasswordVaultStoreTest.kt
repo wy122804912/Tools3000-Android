@@ -30,6 +30,54 @@ class PasswordVaultStoreTest {
     }
 
     @Test
+    fun metadataEditPreservesStateProtectionAndBackup() {
+        var now = 1000L
+        val dir = tempFolder.newFolder("rename")
+        val cipher = MemoryTestCipher()
+        val store = PasswordVaultStore(dir, cipher, nowMs = { now })
+        val secret = "synthetic-example-a"
+        val first = store.add("邮件", secret, "工作").getOrThrow()
+        val pinned = store.togglePin(first.id).getOrThrow()
+        val second = store.add("相同密码", secret).getOrThrow()
+        val hidden = store.toggleHidden(second.id).getOrThrow()
+        store.add("新邮件", "synthetic-example-b").getOrThrow()
+        val before = store.currentRevision()
+        val file = File(dir, "passwords.vault")
+        val original = file.readBytes()
+        now += 1000L
+        for (invalid in listOf(" ", "含有$secret", "a\nb", "a\tb", "a\u0000b", "汉".repeat(171), "相同密码")) {
+            assertTrue(store.updateMetadata(first.id, invalid, "工作").isFailure)
+        }
+        for (invalid in listOf("含有$secret", "a\nb", "a\tb", "汉".repeat(22))) {
+            assertTrue(store.updateMetadata(first.id, "新名称", invalid).isFailure)
+        }
+        assertTrue(store.updateMetadata("missing", "新描述", "").isFailure)
+        assertEquals(pinned, store.updateMetadata(first.id, "  邮件  ", " 工作 ").getOrThrow())
+        assertEquals(before, store.currentRevision())
+        assertTrue(original.contentEquals(file.readBytes()))
+
+        val updated = store.updateMetadata(first.id, "  新邮件  ", " 自定义 ").getOrThrow()
+        assertEquals(pinned.copy(description = "新邮件", category = "自定义", updatedAtMs = now), updated)
+        val renamedHidden = store.updateMetadata(second.id, "隐藏邮件", "").getOrThrow()
+        assertEquals(hidden.copy(description = "隐藏邮件", updatedAtMs = now), renamedHidden)
+        assertEquals(before + 2, store.revisionFlow.value)
+        assertTrue(store.isProtectedText(secret))
+        val reopened = PasswordVaultStore(dir, cipher)
+        assertTrue(reopened.loadIndex())
+        assertEquals(updated, reopened.listEntriesMeta().first())
+        assertEquals(renamedHidden, reopened.listEntriesMeta().last())
+        assertEquals(secret, reopened.revealSecret(first.id))
+        val (payload, revision) = reopened.exportBackupPlainJson("test")!!
+        assertEquals(before + 2, revision)
+        val restored = PasswordVaultStore(tempFolder.newFolder("restored"), cipher)
+        restored.importBackupPlainJson(payload, VaultRestoreMode.ADD_ONLY).getOrThrow()
+        assertEquals(updated, restored.listEntriesMeta().first())
+        assertEquals(renamedHidden, restored.listEntriesMeta().last())
+        assertEquals(secret, restored.revealSecret(second.id))
+        assertTrue(restored.updateMetadata(first.id, updated.description, "").getOrThrow().category.isEmpty())
+    }
+
+    @Test
     fun crudPersistenceAndMetaExcludesSecret() {
         var now = 1_000L
         val dir = tempFolder.newFolder("vault1")

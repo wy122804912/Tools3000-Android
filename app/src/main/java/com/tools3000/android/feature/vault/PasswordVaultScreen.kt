@@ -140,6 +140,7 @@ fun PasswordVaultScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<VaultEntryMeta?>(null) }
     var editingSeedSecret by remember { mutableStateOf("") }
+    var metadataOnly by remember { mutableStateOf(false) }
     var deletingEntry by remember { mutableStateOf<VaultEntryMeta?>(null) }
     var showPortableBackup by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
@@ -555,6 +556,7 @@ fun PasswordVaultScreen(
                             onClick = {
                                 requirePasskey("验证手机通行证以新建密码") {
                                     editingEntry = null
+                                    metadataOnly = false
                                     editingSeedSecret = ""
                                     showEditDialog = true
                                 }
@@ -778,6 +780,19 @@ fun PasswordVaultScreen(
                                 },
                             )
                             ToolsActionChip(
+                                icon = Icons.Outlined.Edit,
+                                label = "编辑条目",
+                                onClick = {
+                                    requirePasskey("修改密码条目描述和分类") {
+                                        revealedSecrets.remove(entry.id)
+                                        metadataOnly = true
+                                        editingEntry = entry
+                                        editingSeedSecret = ""
+                                        showEditDialog = true
+                                    }
+                                },
+                            )
+                            ToolsActionChip(
                                 icon = if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                                 label = if (entry.pinned) "取消置顶" else "置顶",
                                 tint = if (entry.pinned) colors.accent else colors.textSecondary,
@@ -825,12 +840,13 @@ fun PasswordVaultScreen(
                             )
                             ToolsActionChip(
                                 icon = Icons.Outlined.Edit,
-                                label = "编辑",
+                                label = "修改密码",
                                 onClick = {
                                     requirePasskey("编辑「${entry.description}」") {
                                         val secret = vaultStore.revealSecret(entry.id)
                                         if (secret != null) {
                                             editingEntry = entry
+                                            metadataOnly = false
                                             editingSeedSecret = secret
                                             showEditDialog = true
                                         } else {
@@ -895,7 +911,16 @@ fun PasswordVaultScreen(
                 showEditDialog = false
             },
             containerColor = colors.cardBg,
-            title = { Text(if (target == null) "新建手机密码" else "编辑手机密码", color = colors.textPrimary) },
+            title = {
+                Text(
+                    when {
+                        target == null -> "新建手机密码"
+                        metadataOnly -> "编辑条目"
+                        else -> "修改密码"
+                    },
+                    color = colors.textPrimary,
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -922,6 +947,14 @@ fun PasswordVaultScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        ToolsPill(
+                            label = "未分类",
+                            selected = category.isBlank(),
+                            onClick = {
+                                category = ""
+                                errorText = null
+                            },
+                        )
                         quickCategories.forEach { preset ->
                             val isSelected = category.trim() == preset
                             ToolsPill(
@@ -934,25 +967,27 @@ fun PasswordVaultScreen(
                             )
                         }
                     }
-                    OutlinedTextField(
-                        value = secret,
-                        onValueChange = {
-                            secret = it
-                            errorText = null
-                        },
-                        label = { Text("密码") },
-                        modifier = Modifier.fillMaxWidth(),
-                        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showSecret = !showSecret }) {
-                                Icon(
-                                    imageVector = if (showSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (showSecret) "隐藏密码" else "显示密码",
-                                    tint = colors.textMuted,
-                                )
-                            }
-                        },
-                    )
+                    if (!metadataOnly) {
+                        OutlinedTextField(
+                            value = secret,
+                            onValueChange = {
+                                secret = it
+                                errorText = null
+                            },
+                            label = { Text("密码") },
+                            modifier = Modifier.fillMaxWidth(),
+                            visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showSecret = !showSecret }) {
+                                    Icon(
+                                        imageVector = if (showSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (showSecret) "隐藏密码" else "显示密码",
+                                        tint = colors.textMuted,
+                                    )
+                                }
+                            },
+                        )
+                    }
                     if (errorText != null) {
                         Text(errorText!!, color = colors.danger, style = MaterialTheme.typography.bodySmall)
                     } else {
@@ -962,22 +997,27 @@ fun PasswordVaultScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !metadataOnly || (description.isNotBlank() &&
+                        (description.trim() != target?.description || category.trim() != target?.category)),
                     onClick = {
-                        val res = if (target == null) {
-                            vaultStore.add(description, secret, category)
-                        } else {
-                            vaultStore.update(target.id, description, secret, category)
-                        }
-                        res.onSuccess { updated ->
-                            if (revealedSecrets.containsKey(updated.id)) {
-                                revealedSecrets[updated.id] = secret
+                        requirePasskey("保存密码库条目") {
+                            if (!showEditDialog || editingEntry?.id != target?.id) return@requirePasskey
+                            val result = when {
+                                target == null -> vaultStore.add(description, secret, category)
+                                metadataOnly -> vaultStore.updateMetadata(target.id, description, category)
+                                else -> vaultStore.update(target.id, description, secret, category)
                             }
-                            editingSeedSecret = ""
-                            showEditDialog = false
-                            onAfterVaultMutated()
-                            Toast.makeText(context, if (target == null) "已保存到手机密码库" else "已更新", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            errorText = err.message ?: "保存失败"
+                            result.onSuccess { updated ->
+                                if (!metadataOnly && revealedSecrets.containsKey(updated.id)) {
+                                    revealedSecrets[updated.id] = secret
+                                }
+                                editingSeedSecret = ""
+                                showEditDialog = false
+                                onAfterVaultMutated()
+                                Toast.makeText(context, if (target == null) "已保存到手机密码库" else "已更新", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                errorText = err.message ?: "保存失败"
+                            }
                         }
                     },
                 ) {
